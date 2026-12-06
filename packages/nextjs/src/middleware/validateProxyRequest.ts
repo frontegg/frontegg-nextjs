@@ -17,30 +17,34 @@ const firstHeaderValue = (value: string | string[] | undefined): string | undefi
   return headerValue?.split(',')[0].trim() || undefined;
 };
 
-const getOriginHost = (origin: string): string | undefined => {
+const toOrigin = (url: string | undefined): string | undefined => {
+  if (!url) {
+    return undefined;
+  }
   try {
-    return new URL(origin).host;
+    const { origin } = new URL(url);
+    return origin === 'null' ? undefined : origin;
   } catch {
     return undefined;
   }
 };
 
-const isTrustedOrigin = (req: NextApiRequest, origin: string, corsOptions?: CorsOptions): boolean => {
-  const allowedOrigins = (corsOptions?.allowedOrigins ?? []).filter((allowedOrigin) => allowedOrigin !== '*');
-  if (allowedOrigins.includes(origin)) {
-    return true;
-  }
+const getRequestOrigins = (req: NextApiRequest): (string | undefined)[] => {
+  const appProtocol = toOrigin(config.appUrl)?.split('://')[0];
+  const requestHosts = [firstHeaderValue(req.headers['x-forwarded-host']), firstHeaderValue(req.headers.host)];
+  return requestHosts.map((host) => (appProtocol && host ? toOrigin(`${appProtocol}://${host}`) : undefined));
+};
 
-  const originHost = getOriginHost(origin);
-  if (!originHost) {
+const isTrustedOrigin = (req: NextApiRequest, origin: string, corsOptions?: CorsOptions): boolean => {
+  const requestOrigin = toOrigin(origin);
+  if (!requestOrigin) {
     return false;
   }
-  const trustedHosts = [
-    getOriginHost(config.appUrl),
-    firstHeaderValue(req.headers['x-forwarded-host']),
-    firstHeaderValue(req.headers.host),
-  ];
-  return trustedHosts.includes(originHost);
+  const allowedOrigins = (corsOptions?.allowedOrigins ?? [])
+    .filter((allowedOrigin) => allowedOrigin !== '*')
+    .map(toOrigin);
+  const trustedOrigins = [toOrigin(config.appUrl), ...getRequestOrigins(req), ...allowedOrigins];
+  return trustedOrigins.includes(requestOrigin);
 };
 
 const isCrossSiteRequest = (req: NextApiRequest, corsOptions?: CorsOptions): boolean => {
