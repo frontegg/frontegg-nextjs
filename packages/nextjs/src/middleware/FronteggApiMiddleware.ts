@@ -8,6 +8,10 @@ import config from '../config';
 import { isFronteggLogoutUrl } from './helpers';
 import CookieManager from '../utils/cookies';
 import { getTokensFromCookie } from '../utils/sessionTokens';
+import fronteggLogger from '../utils/fronteggLogger';
+import { validateProxyRequest } from './validateProxyRequest';
+
+const logger = fronteggLogger.child({ tag: 'FronteggApiMiddleware' });
 
 const handleCors = (req: NextApiRequest, res: NextApiResponse, corsOptions?: CorsOptions) => {
   if (!corsOptions) return;
@@ -41,6 +45,17 @@ const middlewarePromise = (req: NextApiRequest, res: NextApiResponse, options?: 
     const rewriteUrl = rewritePath(fronteggUrlPath ?? '/', fronteggSSOPathRewrite);
     req.url = rewriteUrl;
     res.on('close', () => resolve());
+
+    const rejection = validateProxyRequest(req, options?.cors);
+    if (rejection) {
+      logger.warn(`${req.method} ${rewriteUrl.split('?')[0]} | ${rejection.message}`);
+      res.statusCode = rejection.status;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ errors: [rejection.message] }));
+      resolve();
+      return;
+    }
+
     const proxyOptions = {
       target: process.env['FRONTEGG_BASE_URL'],
     };

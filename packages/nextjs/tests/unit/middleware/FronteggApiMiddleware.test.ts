@@ -253,3 +253,72 @@ describe('FronteggApiMiddleware.withOptions', () => {
     expect(res.setHeader).not.toHaveBeenCalled();
   });
 });
+
+describe('FronteggApiMiddleware request validation', () => {
+  const createStateChangingReq = (headers: Record<string, string>) =>
+    Object.assign(createReq('/api/frontegg/identity/resources/users/v1/me', { host: 'app.example.com', ...headers }), {
+      method: 'POST',
+    });
+
+  const runRejected = async (handler: (req: any, res: any) => Promise<void>, req: any) => {
+    const res = Object.assign(createRes(), { statusCode: 200, end: vi.fn() });
+    await handler(req, res);
+    return res;
+  };
+
+  it('rejects a cross-site post before the session token is read or the request is proxied', async () => {
+    vi.stubEnv('FRONTEGG_SECURE_JWT_ENABLED', 'true');
+    mockedGetSession.mockResolvedValue({ accessToken: 'session-token' } as any);
+    const req = createStateChangingReq({
+      origin: 'https://evil.example.org',
+      'content-type': 'application/x-www-form-urlencoded',
+      'content-length': '9',
+    });
+
+    const res = await runRejected(FronteggApiMiddleware, req);
+
+    expect(res.statusCode).toBe(403);
+    expect(res.end).toHaveBeenCalledWith(JSON.stringify({ errors: ['Cross-site request rejected'] }));
+    expect(mockedGetSession).not.toHaveBeenCalled();
+    expect(mockedWeb).not.toHaveBeenCalled();
+  });
+
+  it('rejects a same origin form post with 415 instead of converting it to json', async () => {
+    const req = createStateChangingReq({
+      origin: 'https://app.example.com',
+      'content-type': 'application/x-www-form-urlencoded',
+      'content-length': '9',
+    });
+
+    const res = await runRejected(FronteggApiMiddleware, req);
+
+    expect(res.statusCode).toBe(415);
+    expect(mockedWeb).not.toHaveBeenCalled();
+  });
+
+  it('proxies a same origin json post with the session token', async () => {
+    vi.stubEnv('FRONTEGG_SECURE_JWT_ENABLED', 'true');
+    mockedGetSession.mockResolvedValue({ accessToken: 'session-token' } as any);
+    const req = createStateChangingReq({
+      origin: 'https://app.example.com',
+      'content-type': 'application/json',
+      'content-length': '2',
+    });
+
+    const { proxyOptions } = await run(FronteggApiMiddleware, req);
+
+    expect(proxyOptions.headers).toEqual({ authorization: 'Bearer session-token' });
+  });
+
+  it('trusts the cors allowed origins passed with options', async () => {
+    const req = createStateChangingReq({
+      origin: 'https://other-app.example.com',
+      'content-type': 'application/json',
+      'content-length': '2',
+    });
+
+    await run(FronteggApiMiddleware.withOptions({ cors: { allowedOrigins: ['https://other-app.example.com'] } }), req);
+
+    expect(mockedWeb).toHaveBeenCalledTimes(1);
+  });
+});
