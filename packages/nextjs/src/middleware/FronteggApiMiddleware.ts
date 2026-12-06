@@ -3,11 +3,15 @@ import { FronteggProxy } from './FronteggProxy';
 import { fronteggSSOPathRewrite, fronteggPathRewrite, defaultFronteggHeaders } from './constants';
 import { isInternalRequest, rewritePath } from './helpers';
 import { getSession } from '../pages';
-import { CorsOptions, FronteggApiMiddlewareType, FronteggMiddlewareOptions } from './types';
+import { CorsOptions, FronteggApiMiddlewareType, FronteggMiddlewareOptions, FronteggProxyOptions } from './types';
 import config from '../config';
 import { isFronteggLogoutUrl } from './helpers';
 import CookieManager from '../utils/cookies';
 import { getTokensFromCookie } from '../utils/sessionTokens';
+import { getTrustedClientIp } from '../api/utils';
+import fronteggLogger from '../utils/fronteggLogger';
+
+const logger = fronteggLogger.child({ tag: 'FronteggApiMiddleware' });
 
 const handleCors = (req: NextApiRequest, res: NextApiResponse, corsOptions?: CorsOptions) => {
   if (!corsOptions) return;
@@ -32,6 +36,15 @@ const handleCors = (req: NextApiRequest, res: NextApiResponse, corsOptions?: Cor
     res.setHeader('Access-Control-Allow-Methods', allowedMethods.join(','));
     res.setHeader('Access-Control-Allow-Headers', combinedHeaders.join(','));
     res.setHeader('Access-Control-Allow-Credentials', allowCredentials ? 'true' : 'false');
+  }
+};
+
+const resolveClientIp = (req: NextApiRequest): string | undefined => {
+  try {
+    return config.ipResolver ? config.ipResolver(req) : getTrustedClientIp(req.headers);
+  } catch (error) {
+    logger.error(`${req.url} | Failed to resolve the client ip`, error);
+    return undefined;
   }
 };
 
@@ -69,10 +82,12 @@ const middlewarePromise = (req: NextApiRequest, res: NextApiResponse, options?: 
 
     handleCors(req, res, options?.cors);
 
-    FronteggProxy.web(req, res, {
+    const fronteggProxyOptions: FronteggProxyOptions = {
       ...proxyOptions,
       headers,
-    });
+      clientIp: resolveClientIp(req),
+    };
+    FronteggProxy.web(req, res, fronteggProxyOptions);
   });
 
 /**

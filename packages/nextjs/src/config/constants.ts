@@ -125,6 +125,14 @@ export enum EnvVariables {
   FRONTEGG_FORWARD_IP = 'FRONTEGG_FORWARD_IP',
 
   /**
+   * Name of the request header that holds the client IP address, set by a proxy you trust,
+   * for example `cf-connecting-ip` behind Cloudflare or `x-real-ip` behind nginx.
+   * Used with {@link EnvVariables.FRONTEGG_FORWARD_IP}. If the header holds a list, the last entry is used.
+   * On Vercel the platform `x-real-ip` header is used by default.
+   */
+  FRONTEGG_CLIENT_IP_HEADER = 'FRONTEGG_CLIENT_IP_HEADER',
+
+  /**
    * Where the Nextjs build output will be stored as static files
    * for SSG and ISR pages, this env variable will disable environment variables
    * checking and will not throw an error if the env variables are for SSR

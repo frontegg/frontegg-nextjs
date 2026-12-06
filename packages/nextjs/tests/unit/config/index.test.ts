@@ -176,6 +176,28 @@ describe('Config.clientId', () => {
   });
 });
 
+describe('Config.clientIpHeader', () => {
+  it('is undefined when the env variable is unset', async () => {
+    const config = await loadConfig();
+
+    expect(config.clientIpHeader).toBeUndefined();
+  });
+
+  it('is undefined for a blank value', async () => {
+    setEnv({ FRONTEGG_CLIENT_IP_HEADER: '   ' });
+    const config = await loadConfig();
+
+    expect(config.clientIpHeader).toBeUndefined();
+  });
+
+  it('returns the trimmed lower case header name', async () => {
+    setEnv({ FRONTEGG_CLIENT_IP_HEADER: ' CF-Connecting-IP ' });
+    const config = await loadConfig();
+
+    expect(config.clientIpHeader).toBe('cf-connecting-ip');
+  });
+});
+
 describe('Config.rewriteCookieByAppId / shouldForwardIp / secureJwtEnabled / hostedLoginCallbackOnAppUrl', () => {
   it('are all true when their env variables are "true"', async () => {
     setEnv({

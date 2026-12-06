@@ -20,7 +20,8 @@ import {
   buildRequestHeaders,
   parseHttpResponse,
   isMiddlewarePath,
-  getClientIp,
+  getTrustedClientIp,
+  pickTrustedClientIpHeader,
   CUSTOM_LOGIN_HEADER,
   FRONTEGG_APPLICATION_ID_HEADER,
   FRONTEGG_FORWARD_IP_HEADER,
@@ -245,56 +246,71 @@ describe('buildRequestHeaders', () => {
   });
 
   describe('client ip forwarding', () => {
+    const SPOOFED_HEADERS = {
+      [FRONTEGG_FORWARD_IP_HEADER]: '9.9.9.9',
+      [FRONTEGG_HEADERS_VERIFIER_HEADER]: 'client-guess',
+      'cf-connecting-ip': '8.8.8.8',
+      'x-forwarded-for': '7.7.7.7',
+    };
+
     it('does not forward the client ip when shouldForwardIp is disabled', () => {
-      const result = buildRequestHeaders({ 'x-forwarded-for': '1.1.1.1' });
+      Object.assign(mockConfig, { clientIpHeader: 'x-real-ip' });
+
+      const result = buildRequestHeaders({ 'x-real-ip': '1.1.1.1' });
 
       expect(result).not.toHaveProperty(FRONTEGG_FORWARD_IP_HEADER);
       expect(result).not.toHaveProperty(FRONTEGG_HEADERS_VERIFIER_HEADER);
       expect(result).not.toHaveProperty(FRONTEGG_VENDOR_ID_HEADER);
     });
 
-    it('forwards the first x-forwarded-for ip with verifier and vendor headers when enabled', () => {
+    it('never signs ip headers sent by the client when no trusted source is configured', () => {
       Object.assign(mockConfig, { shouldForwardIp: true });
 
-      const result = buildRequestHeaders({ 'x-forwarded-for': '1.1.1.1, 2.2.2.2' });
+      const result = buildRequestHeaders(SPOOFED_HEADERS);
 
-      expect(result[FRONTEGG_FORWARD_IP_HEADER]).toBe('1.1.1.1');
+      expect(result).not.toHaveProperty(FRONTEGG_FORWARD_IP_HEADER);
+      expect(result).not.toHaveProperty(FRONTEGG_HEADERS_VERIFIER_HEADER);
+      expect(result).not.toHaveProperty(FRONTEGG_VENDOR_ID_HEADER);
+    });
+
+    it('forwards the ip of the configured trusted header with verifier and vendor headers', () => {
+      Object.assign(mockConfig, { shouldForwardIp: true, clientIpHeader: 'cf-connecting-ip' });
+
+      const result = buildRequestHeaders(SPOOFED_HEADERS);
+
+      expect(result[FRONTEGG_FORWARD_IP_HEADER]).toBe('8.8.8.8');
       expect(result[FRONTEGG_HEADERS_VERIFIER_HEADER]).toBe('shared-secret');
       expect(result[FRONTEGG_VENDOR_ID_HEADER]).toBe('client-id');
     });
 
-    it('prefers the frontegg forwarded header over cf-connecting-ip and x-forwarded-for', () => {
-      Object.assign(mockConfig, { shouldForwardIp: true });
+    it('forwards the vercel x-real-ip on vercel and ignores other ip headers', () => {
+      Object.assign(mockConfig, { shouldForwardIp: true, isVercel: true });
 
-      const result = buildRequestHeaders({
-        [FRONTEGG_FORWARD_IP_HEADER]: '9.9.9.9',
-        'cf-connecting-ip': '8.8.8.8',
-        'x-forwarded-for': '7.7.7.7',
-      });
+      const result = buildRequestHeaders({ ...SPOOFED_HEADERS, 'x-real-ip': '6.6.6.6' });
 
-      expect(result[FRONTEGG_FORWARD_IP_HEADER]).toBe('9.9.9.9');
+      expect(result[FRONTEGG_FORWARD_IP_HEADER]).toBe('6.6.6.6');
     });
 
-    it('prefers cf-connecting-ip over x-forwarded-for', () => {
-      Object.assign(mockConfig, { shouldForwardIp: true });
+    it('prefers the configured trusted header over the vercel header', () => {
+      Object.assign(mockConfig, { shouldForwardIp: true, isVercel: true, clientIpHeader: 'cf-connecting-ip' });
 
-      const result = buildRequestHeaders({ 'cf-connecting-ip': '8.8.8.8', 'x-forwarded-for': '7.7.7.7' });
+      const result = buildRequestHeaders({ 'cf-connecting-ip': '8.8.8.8', 'x-real-ip': '6.6.6.6' });
 
       expect(result[FRONTEGG_FORWARD_IP_HEADER]).toBe('8.8.8.8');
     });
 
     it('sends an empty verifier header when no shared secret is configured', () => {
-      Object.assign(mockConfig, { shouldForwardIp: true, sharedSecret: undefined });
+      Object.assign(mockConfig, { shouldForwardIp: true, sharedSecret: undefined, clientIpHeader: 'x-real-ip' });
 
-      const result = buildRequestHeaders({ 'x-forwarded-for': '1.1.1.1' });
+      const result = buildRequestHeaders({ 'x-real-ip': '1.1.1.1' });
 
       expect(result[FRONTEGG_HEADERS_VERIFIER_HEADER]).toBe('');
     });
 
-    it('does not add ip headers when enabled but no ip is available', () => {
-      Object.assign(mockConfig, { shouldForwardIp: true });
+    it('does not add ip headers when enabled but the trusted header is missing', () => {
+      Object.assign(mockConfig, { shouldForwardIp: true, clientIpHeader: 'x-real-ip' });
 
-      const result = buildRequestHeaders({});
+      const result = buildRequestHeaders({ 'x-forwarded-for': '7.7.7.7' });
 
       expect(result).not.toHaveProperty(FRONTEGG_FORWARD_IP_HEADER);
     });
@@ -366,20 +382,49 @@ describe('isMiddlewarePath', () => {
   });
 });
 
-describe('getClientIp', () => {
-  it.each([undefined, null, ''])('returns undefined for empty input %p', (input) => {
-    expect(getClientIp(input as any)).toBeUndefined();
+describe('getTrustedClientIp', () => {
+  it('returns undefined when no trusted source is configured, whatever the client sends', () => {
+    const headers = { 'x-forwarded-for': '1.1.1.1', 'cf-connecting-ip': '2.2.2.2', 'x-real-ip': '3.3.3.3' };
+
+    expect(getTrustedClientIp(headers)).toBeUndefined();
   });
 
-  it('returns a single ip as-is', () => {
-    expect(getClientIp('10.0.0.1')).toBe('10.0.0.1');
+  it.each([
+    [{ 'x-real-ip': '10.0.0.1' }, '10.0.0.1'],
+    [{ 'x-real-ip': ' 10.0.0.9 , 10.0.0.1 ' }, '10.0.0.1'],
+    [{ 'x-real-ip': ['10.0.0.9', '10.0.0.1'] }, '10.0.0.1'],
+    [{ 'x-real-ip': '' }, undefined],
+    [{ 'x-real-ip': ' , ' }, undefined],
+    [{}, undefined],
+  ])('reads the last entry of the configured header %o as %s', (headers, expected) => {
+    Object.assign(mockConfig, { clientIpHeader: 'x-real-ip' });
+
+    expect(getTrustedClientIp(headers)).toBe(expected);
   });
 
-  it('returns the first trimmed ip from a comma separated list', () => {
-    expect(getClientIp(' 10.0.0.1 , 10.0.0.2')).toBe('10.0.0.1');
+  it('uses x-real-ip on vercel', () => {
+    Object.assign(mockConfig, { isVercel: true });
+
+    expect(getTrustedClientIp({ 'x-real-ip': '10.0.0.1', 'cf-connecting-ip': '10.0.0.2' })).toBe('10.0.0.1');
+  });
+});
+
+describe('pickTrustedClientIpHeader', () => {
+  it('returns no headers when no trusted source is configured', () => {
+    expect(pickTrustedClientIpHeader({ 'cf-connecting-ip': '1.1.1.1', cookie: 'a=b' })).toEqual({});
   });
 
-  it('returns the first ip of the first array element', () => {
-    expect(getClientIp(['10.0.0.1, 10.0.0.3', '10.0.0.2'])).toBe('10.0.0.1');
+  it('returns only the configured trusted header', () => {
+    Object.assign(mockConfig, { clientIpHeader: 'cf-connecting-ip' });
+
+    const headers = { 'cf-connecting-ip': '1.1.1.1', [FRONTEGG_FORWARD_IP_HEADER]: '9.9.9.9', cookie: 'a=b' };
+
+    expect(pickTrustedClientIpHeader(headers)).toEqual({ 'cf-connecting-ip': '1.1.1.1' });
+  });
+
+  it('returns no headers when the trusted header is missing', () => {
+    Object.assign(mockConfig, { clientIpHeader: 'cf-connecting-ip' });
+
+    expect(pickTrustedClientIpHeader({ 'x-forwarded-for': '1.1.1.1' })).toEqual({});
   });
 });

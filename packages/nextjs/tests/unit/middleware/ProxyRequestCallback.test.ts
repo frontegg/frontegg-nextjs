@@ -8,6 +8,7 @@ const CONFIG_BASE = vi.hoisted(() => ({
   clientId: 'client-id-1234',
   ipResolver: undefined as ((req: any) => string | undefined) | undefined,
   isVercel: false,
+  clientIpHeader: undefined as string | undefined,
   shouldForwardIp: false,
   sharedSecret: undefined as string | undefined,
 }));
@@ -24,14 +25,16 @@ import { headersToRemove } from '../../../src/middleware/constants';
 
 const mockedParseCookies = vi.mocked(CookieManager.parseCookieHeader);
 
-const createProxyReq = () => {
-  const headers: Record<string, any> = {};
+const createProxyReq = (inboundHeaders: Record<string, any> = {}) => {
+  const headers: Record<string, any> = { ...inboundHeaders };
   return {
     headers,
     setHeader: vi.fn((name: string, value: any) => {
       headers[name] = value;
     }),
-    removeHeader: vi.fn(),
+    removeHeader: vi.fn((name: string) => {
+      delete headers[name];
+    }),
     write: vi.fn(),
   };
 };
@@ -43,8 +46,8 @@ const createReq = (overrides: Record<string, any> = {}) => ({
   ...overrides,
 });
 
-const invoke = (proxyReq: ReturnType<typeof createProxyReq>, req: any) =>
-  (ProxyRequestCallback as any)(proxyReq, req, {}, {});
+const invoke = (proxyReq: ReturnType<typeof createProxyReq>, req: any, options: Record<string, any> = {}) =>
+  (ProxyRequestCallback as any)(proxyReq, req, {}, options);
 
 beforeEach(() => {
   Object.assign(config, CONFIG_BASE);
@@ -123,68 +126,61 @@ describe('ProxyRequestCallback headers', () => {
 
     invoke(proxyReq, createReq());
 
-    expect(proxyReq.removeHeader.mock.calls.map(([h]) => h)).toEqual(headersToRemove);
+    expect(proxyReq.removeHeader.mock.calls.map(([h]) => h)).toEqual([
+      'x-frontegg-forwarded-for',
+      'x-frontegg-headers-verifier',
+      ...headersToRemove,
+    ]);
   });
 });
 
 describe('ProxyRequestCallback client ip forwarding', () => {
-  it('forwards the ip from a custom ip resolver when forwarding is enabled', () => {
-    const ipResolver = vi.fn(() => '10.0.0.1');
-    Object.assign(config, { ipResolver, shouldForwardIp: true, sharedSecret: 'shh' });
+  it('forwards the client ip resolved before proxying when forwarding is enabled', () => {
+    Object.assign(config, { shouldForwardIp: true, sharedSecret: 'shh' });
     const proxyReq = createProxyReq();
-    const req = createReq();
 
-    invoke(proxyReq, req);
+    invoke(proxyReq, createReq({ headers: { 'x-forwarded-for': '2.2.2.2,127.0.0.1' } }), { clientIp: '10.0.0.1' });
 
-    expect(ipResolver).toHaveBeenCalledWith(req);
     expect(proxyReq.headers['x-frontegg-forwarded-for']).toBe('10.0.0.1');
     expect(proxyReq.headers['x-frontegg-headers-verifier']).toBe('shh');
     expect(proxyReq.headers['frontegg-vendor-id']).toBe('client-id-1234');
   });
 
   it('sends an empty verifier when no shared secret is configured', () => {
-    Object.assign(config, { ipResolver: () => '10.0.0.1', shouldForwardIp: true, sharedSecret: undefined });
+    Object.assign(config, { shouldForwardIp: true, sharedSecret: undefined });
     const proxyReq = createProxyReq();
 
-    invoke(proxyReq, createReq());
+    invoke(proxyReq, createReq(), { clientIp: '10.0.0.1' });
 
     expect(proxyReq.headers['x-frontegg-headers-verifier']).toBe('');
   });
 
-  it('resolves the ip from cloudflare header on vercel', () => {
-    Object.assign(config, { isVercel: true, shouldForwardIp: true });
-    const proxyReq = createProxyReq();
+  it.each([true, false])('strips client sent forwarded ip and verifier headers (forwarding %s)', (shouldForwardIp) => {
+    Object.assign(config, { shouldForwardIp, sharedSecret: 'shh' });
+    const inboundHeaders = { 'x-frontegg-forwarded-for': '9.9.9.9', 'x-frontegg-headers-verifier': 'client-guess' };
+    const proxyReq = createProxyReq(inboundHeaders);
 
-    invoke(proxyReq, createReq({ headers: { 'cf-connecting-ip': '1.1.1.1', 'x-forwarded-for': '2.2.2.2' } }));
+    invoke(proxyReq, createReq({ headers: inboundHeaders }));
 
-    expect(proxyReq.headers['x-frontegg-forwarded-for']).toBe('1.1.1.1');
-  });
-
-  it('falls back to the first x-forwarded-for ip on vercel when cloudflare header is missing', () => {
-    Object.assign(config, { isVercel: true, shouldForwardIp: true });
-    const proxyReq = createProxyReq();
-
-    invoke(proxyReq, createReq({ headers: { 'x-forwarded-for': '2.2.2.2, 3.3.3.3' } }));
-
-    expect(proxyReq.headers['x-frontegg-forwarded-for']).toBe('2.2.2.2');
+    expect(proxyReq.headers['x-frontegg-forwarded-for']).toBeUndefined();
+    expect(proxyReq.headers['x-frontegg-headers-verifier']).toBeUndefined();
   });
 
   it('does not forward the ip when forwarding is disabled', () => {
-    Object.assign(config, { ipResolver: () => '10.0.0.1', shouldForwardIp: false });
+    Object.assign(config, { shouldForwardIp: false });
     const proxyReq = createProxyReq();
 
-    invoke(proxyReq, createReq());
+    invoke(proxyReq, createReq(), { clientIp: '10.0.0.1' });
 
     expect(proxyReq.headers['x-frontegg-forwarded-for']).toBeUndefined();
   });
 
-  it('does not forward the ip when none can be resolved', () => {
-    Object.assign(config, { shouldForwardIp: true });
+  it('does not forward an ip from the request headers when none was resolved before proxying', () => {
+    Object.assign(config, { shouldForwardIp: true, clientIpHeader: 'x-forwarded-for', isVercel: true });
     const proxyReq = createProxyReq();
 
-    invoke(proxyReq, createReq({ headers: { 'x-forwarded-for': '2.2.2.2' } }));
+    invoke(proxyReq, createReq({ headers: { 'x-forwarded-for': '2.2.2.2', 'x-real-ip': '3.3.3.3' } }));
 
-    // proxy headers are only trusted on vercel or through a custom ip resolver
     expect(proxyReq.headers['x-frontegg-forwarded-for']).toBeUndefined();
   });
 });
