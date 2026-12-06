@@ -82,7 +82,7 @@ const ProxyRequestCallback: ProxyReqCallback<ClientRequest, NextApiRequest> = (p
     if (req.method !== 'GET' && req.body) {
       logger.debug(`${req.url} | writing request body to proxyReq`);
       const bodyData = JSON.stringify(req.body);
-      // in case if content-type is application/x-www-form-urlencoded -> we need to change to application/json
+      // only the SAML callback form post reaches here without JSON, see validateProxyRequest
       proxyReq.setHeader('Content-Type', 'application/json');
       proxyReq.setHeader('Content-Length', Buffer.byteLength(bodyData));
       // stream the content
