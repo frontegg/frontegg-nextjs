@@ -204,6 +204,20 @@ describe('FronteggApiMiddleware.withOptions', () => {
     expect(proxyOptions.clientIp).toBe(expectedIp);
   });
 
+  it('proxies the request without a client ip when the ip resolver throws', async () => {
+    const ipResolver = vi.fn(() => {
+      throw new Error('resolver failed');
+    });
+
+    const { proxyOptions } = await run(
+      FronteggApiMiddleware.withOptions({ ipResolver }),
+      createReq('/api/frontegg/user')
+    );
+
+    expect(mockedWeb).toHaveBeenCalledTimes(1);
+    expect(proxyOptions.clientIp).toBeUndefined();
+  });
+
   it('stores the ip resolver on the config', async () => {
     const ipResolver = () => '1.2.3.4';
 
