@@ -17,7 +17,7 @@ import {
 import fronteggLogger from '../utils/fronteggLogger';
 import { refreshAccessTokenIfNeededOnEdge } from './refreshAccessTokenIfNeededOnEdge';
 import { redirectToLogin } from './redirectToLogin';
-import { shouldByPassMiddleware } from './shouldBypassMiddleware';
+import { isRouterPrefetchRequest, shouldByPassMiddleware } from './shouldBypassMiddleware';
 import { isHostedLoginCallbackPath } from '../utils/routing';
 
 const logger = fronteggLogger.child({ tag: 'EdgeRuntime.getSessionOnEdge' });
@@ -47,6 +47,10 @@ export const handleSessionOnEdge = async (params: HandleSessionOnEdge): Promise<
     return NextResponse.next();
   }
 
+  if (isRouterPrefetchRequest(headers)) {
+    return handlePrefetchOnEdge(request);
+  }
+
   const edgeSession = await checkSessionOnEdge(request);
   if (!edgeSession?.session) {
     // A rejected refresh still returns headers that clear the stale session cookies; keep them on the redirect.
@@ -66,6 +70,21 @@ export const handleSessionOnEdge = async (params: HandleSessionOnEdge): Promise<
     });
   }
   return NextResponse.next();
+};
+
+/**
+ * A prefetch continues only with a valid session cookie. It never refreshes the token
+ * or redirects; without a session it gets an empty response and the real navigation
+ * runs the full session check.
+ */
+const handlePrefetchOnEdge = async (request: IncomingMessage | Request): Promise<NextResponse> => {
+  const sessionCookies = CookieManager.getSessionCookieFromRequest(request);
+  const session = await createSession(sessionCookies, encryptionEdge);
+  if (session) {
+    return NextResponse.next();
+  }
+  logger.debug('No valid session for prefetch request, skipping prefetch');
+  return new NextResponse(null, { status: 204 });
 };
 
 const GET_SESSION_ON_EDGE_DEPRECATED_WARN = `Deprecation Notice: getSessionOnEdge has been deprecated. Please use handleSessionOnEdge instead. For example:

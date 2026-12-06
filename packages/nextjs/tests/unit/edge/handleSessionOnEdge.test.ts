@@ -119,6 +119,37 @@ describe('handleSessionOnEdge', () => {
     expect(mockedRefresh).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [{ 'next-router-prefetch': '1' }, 'next router prefetch'],
+    [{ purpose: 'prefetch' }, 'purpose prefetch'],
+  ])('rejects a %o prefetch (%s) without a session and never runs the route', async (prefetchHeaders) => {
+    const response = await run('/api/private', '', { headers: prefetchHeaders });
+
+    expect(response.status).toBe(204);
+    expect(response.headers.get('x-middleware-next')).toBeNull();
+    expect(response.headers.get('location')).toBeNull();
+    expect(mockedCreateSession).toHaveBeenCalledTimes(1);
+    expect(mockedRefresh).not.toHaveBeenCalled();
+  });
+
+  it('continues a prefetch that carries a valid session cookie', async () => {
+    mockedCreateSession.mockResolvedValue(SESSION);
+
+    const response = await run('/dashboard', '', { headers: { 'next-router-prefetch': '1' } });
+
+    expect(response.headers.get('x-middleware-next')).toBe('1');
+    expect(mockedRefresh).not.toHaveBeenCalled();
+  });
+
+  it('runs the full session check for a browser address bar prefetch of a document', async () => {
+    const response = await run('/dashboard', '', {
+      headers: { purpose: 'prefetch', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' },
+    });
+
+    expect(response.status).toBe(307);
+    expect(mockedRefresh).toHaveBeenCalledTimes(1);
+  });
+
   it('continues without extra headers when a refresh returns a session only', async () => {
     mockedRefresh.mockResolvedValue({ session: SESSION });
 

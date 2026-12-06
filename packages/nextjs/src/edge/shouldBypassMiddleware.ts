@@ -2,11 +2,14 @@ import type { NextRequest } from 'next/server';
 
 import { defaultFronteggRoutes } from '../utils/routing';
 
-const staticFilesRegex = new RegExp('^/(_next/static).*');
-const imageOptimizationRegex = new RegExp('^/(_next/image).*');
-const headerRequestsRegex = new RegExp('^/(favicon.ico).*');
-const willKnownRequestsRegex = new RegExp('^/(.well-known)/.*');
-const fronteggMiddlewareRegex = new RegExp('^/(api/frontegg).*');
+const staticFilesRegex = /^\/_next\/static\//;
+const imageOptimizationRegex = /^\/_next\/image(\/|$)/;
+const headerRequestsRegex = /^\/favicon\.ico$/;
+const willKnownRequestsRegex = /^\/\.well-known\//;
+const fronteggMiddlewareRegex = /^\/api\/frontegg(\/|$)/;
+
+const isPathOrSubPath = (pathname: string, route: string): boolean =>
+  pathname === route || pathname.startsWith(`${route}/`);
 
 interface ByPassOptions {
   bypassStaticFiles?: boolean; // default: true
@@ -27,10 +30,13 @@ interface ByPassOptions {
  * - favicon.ico (favicon file)
  * - api/frontegg (API frontegg middleware)
  * - account/[login|logout|saml/callback|...] (frontegg authentication routes)
+ *
+ * Prefetch requests are not bypassed, see {@link isRouterPrefetchRequest}.
+ * The `headers` parameter is kept for backward compatibility.
  */
 export const shouldByPassMiddleware = (
   pathname: string,
-  headers: NextRequest['headers'],
+  _headers?: NextRequest['headers'],
   options?: ByPassOptions
 ): boolean => {
   const _options = {
@@ -44,14 +50,15 @@ export const shouldByPassMiddleware = (
     bypassAuthSamlCallback: true,
   };
 
-  const isStaticFiles = staticFilesRegex.test(pathname);
-  const isImageOptimization = imageOptimizationRegex.test(pathname);
-  const isHeaderRequests = headerRequestsRegex.test(pathname);
-  const isWillKnownRoutes = willKnownRequestsRegex.test(pathname);
-  const isFronteggMiddleware = fronteggMiddlewareRegex.test(pathname);
+  const routePath = pathname.split(/[?#]/)[0];
+  const isStaticFiles = staticFilesRegex.test(routePath);
+  const isImageOptimization = imageOptimizationRegex.test(routePath);
+  const isHeaderRequests = headerRequestsRegex.test(routePath);
+  const isWillKnownRoutes = willKnownRequestsRegex.test(routePath);
+  const isFronteggMiddleware = fronteggMiddlewareRegex.test(routePath);
 
   const { authenticatedUrl, ...authRoutes } = defaultFronteggRoutes;
-  const isFronteggRoutes = Object.values(authRoutes).find((path) => pathname.startsWith(path)) != null;
+  const isFronteggRoutes = Object.values(authRoutes).some((route) => isPathOrSubPath(routePath, route));
 
   if (isStaticFiles) return _options.bypassStaticFiles;
   if (isImageOptimization) return _options.bypassImageOptimization;
@@ -60,18 +67,17 @@ export const shouldByPassMiddleware = (
   if (isWillKnownRoutes) return _options.bypassWillKnownRoutes;
   if (isFronteggRoutes) return _options.bypassFronteggRoutes;
 
-  const isPrefetchRequest = headers.has('next-router-prefetch') || headers.get('purpose') === 'prefetch';
-  const secFetchModeHeader = headers.get('sec-fetch-mode');
-  const secFetchDestHeader = headers.get('sec-fetch-dest');
-
-  const isBrowserAddressBarPrefetch =
-    isPrefetchRequest && secFetchModeHeader === 'navigate' && secFetchDestHeader === 'document';
-
-  // noinspection RedundantIfStatementJS
-  if (isPrefetchRequest && !isBrowserAddressBarPrefetch) {
-    /* bypass prefetch requests on hovering links that leads to SSG pages */
-    return true;
-  }
-
   return false;
+};
+
+/**
+ * Whether the request is a Next.js router prefetch, like hovering a link.
+ * A browser address bar prefetch of a document is treated as a regular navigation.
+ */
+export const isRouterPrefetchRequest = (headers: NextRequest['headers']): boolean => {
+  const isPrefetchRequest = headers.has('next-router-prefetch') || headers.get('purpose') === 'prefetch';
+  const isBrowserAddressBarPrefetch =
+    headers.get('sec-fetch-mode') === 'navigate' && headers.get('sec-fetch-dest') === 'document';
+
+  return isPrefetchRequest && !isBrowserAddressBarPrefetch;
 };

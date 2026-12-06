@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 
 vi.mock('../../../src/config', () => ({ default: { appUrl: 'https://app.example.com', authRoutes: {} } }));
 
-import { shouldByPassMiddleware } from '../../../src/edge/shouldBypassMiddleware';
+import { isRouterPrefetchRequest, shouldByPassMiddleware } from '../../../src/edge/shouldBypassMiddleware';
 import { redirectToLogin } from '../../../src/edge/redirectToLogin';
 
 const headers = (init: Record<string, string> = {}) => new Headers(init) as any;
@@ -46,24 +46,53 @@ describe('shouldByPassMiddleware', () => {
     expect(shouldByPassMiddleware('/api/frontegg/x', headers(), options)).toBe(true);
   });
 
-  it('bypasses link hover prefetch requests flagged by next router', () => {
-    expect(shouldByPassMiddleware('/dashboard', headers({ 'next-router-prefetch': '1' }))).toBe(true);
+  it.each([
+    [{ 'next-router-prefetch': '1' }, 'next router prefetch'],
+    [{ purpose: 'prefetch' }, 'purpose prefetch'],
+    [{ purpose: 'prefetch', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'empty' }, 'non document prefetch'],
+  ])('never bypasses the session check for a %s request (%s)', (prefetchHeaders) => {
+    expect(shouldByPassMiddleware('/dashboard', headers(prefetchHeaders))).toBe(false);
+    expect(shouldByPassMiddleware('/api/private', headers(prefetchHeaders))).toBe(false);
   });
 
-  it('bypasses prefetch requests flagged by the purpose header', () => {
-    expect(shouldByPassMiddleware('/dashboard', headers({ purpose: 'prefetch' }))).toBe(true);
+  it('keeps accepting calls without headers', () => {
+    expect(shouldByPassMiddleware('/dashboard')).toBe(false);
+    expect(shouldByPassMiddleware('/account/login')).toBe(true);
   });
 
-  it('checks the session for browser address bar prefetches of a document', () => {
-    const prefetch = headers({ purpose: 'prefetch', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' });
-
-    expect(shouldByPassMiddleware('/dashboard', prefetch)).toBe(false);
+  it.each([
+    '/_next/staticfoo',
+    '/_next/imagefoo',
+    '/favicon.ico.html',
+    '/faviconXico',
+    '/.well-knownfoo/x',
+    '/api/frontegg-private',
+    '/api/fronteggfoo/x',
+    '/account/login-history',
+    '/account/logoutfoo',
+    '/oauth/callbacks',
+  ])('checks the session for %s that only shares a prefix with a bypassed route', (pathname) => {
+    expect(shouldByPassMiddleware(pathname, headers())).toBe(false);
   });
 
-  it('bypasses a navigate prefetch that is not for a document', () => {
-    const prefetch = headers({ purpose: 'prefetch', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'empty' });
+  it.each(['/account/login/magic-link', '/account/login/', '/api/frontegg', '/_next/image'])(
+    'bypasses %s that is a bypassed route or one of its sub paths',
+    (pathname) => {
+      expect(shouldByPassMiddleware(pathname, headers())).toBe(true);
+    }
+  );
+});
 
-    expect(shouldByPassMiddleware('/dashboard', prefetch)).toBe(true);
+describe('isRouterPrefetchRequest', () => {
+  it.each([
+    [{ 'next-router-prefetch': '1' }, true],
+    [{ purpose: 'prefetch' }, true],
+    [{ purpose: 'prefetch', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'empty' }, true],
+    [{ purpose: 'prefetch', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' }, false],
+    [{}, false],
+    [{ purpose: 'other' }, false],
+  ])('detects a router prefetch for %o as %s', (requestHeaders, expected) => {
+    expect(isRouterPrefetchRequest(headers(requestHeaders))).toBe(expected);
   });
 });
 
