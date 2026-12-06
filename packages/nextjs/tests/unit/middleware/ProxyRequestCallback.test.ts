@@ -8,6 +8,7 @@ const CONFIG_BASE = vi.hoisted(() => ({
   clientId: 'client-id-1234',
   ipResolver: undefined as ((req: any) => string | undefined) | undefined,
   isVercel: false,
+  clientIpHeader: undefined as string | undefined,
   shouldForwardIp: false,
   sharedSecret: undefined as string | undefined,
 }));
@@ -24,14 +25,16 @@ import { headersToRemove } from '../../../src/middleware/constants';
 
 const mockedParseCookies = vi.mocked(CookieManager.parseCookieHeader);
 
-const createProxyReq = () => {
-  const headers: Record<string, any> = {};
+const createProxyReq = (inboundHeaders: Record<string, any> = {}) => {
+  const headers: Record<string, any> = { ...inboundHeaders };
   return {
     headers,
     setHeader: vi.fn((name: string, value: any) => {
       headers[name] = value;
     }),
-    removeHeader: vi.fn(),
+    removeHeader: vi.fn((name: string) => {
+      delete headers[name];
+    }),
     write: vi.fn(),
   };
 };
@@ -123,7 +126,11 @@ describe('ProxyRequestCallback headers', () => {
 
     invoke(proxyReq, createReq());
 
-    expect(proxyReq.removeHeader.mock.calls.map(([h]) => h)).toEqual(headersToRemove);
+    expect(proxyReq.removeHeader.mock.calls.map(([h]) => h)).toEqual([
+      'x-frontegg-forwarded-for',
+      'x-frontegg-headers-verifier',
+      ...headersToRemove,
+    ]);
   });
 });
 
@@ -151,22 +158,37 @@ describe('ProxyRequestCallback client ip forwarding', () => {
     expect(proxyReq.headers['x-frontegg-headers-verifier']).toBe('');
   });
 
-  it('resolves the ip from cloudflare header on vercel', () => {
+  it('resolves the ip from the vercel x-real-ip header and ignores other ip headers on vercel', () => {
     Object.assign(config, { isVercel: true, shouldForwardIp: true });
+    const proxyReq = createProxyReq();
+
+    invoke(
+      proxyReq,
+      createReq({ headers: { 'cf-connecting-ip': '1.1.1.1', 'x-forwarded-for': '2.2.2.2', 'x-real-ip': '3.3.3.3' } })
+    );
+
+    expect(proxyReq.headers['x-frontegg-forwarded-for']).toBe('3.3.3.3');
+  });
+
+  it('resolves the ip from the configured trusted header', () => {
+    Object.assign(config, { clientIpHeader: 'cf-connecting-ip', shouldForwardIp: true, sharedSecret: 'shh' });
     const proxyReq = createProxyReq();
 
     invoke(proxyReq, createReq({ headers: { 'cf-connecting-ip': '1.1.1.1', 'x-forwarded-for': '2.2.2.2' } }));
 
     expect(proxyReq.headers['x-frontegg-forwarded-for']).toBe('1.1.1.1');
+    expect(proxyReq.headers['x-frontegg-headers-verifier']).toBe('shh');
   });
 
-  it('falls back to the first x-forwarded-for ip on vercel when cloudflare header is missing', () => {
-    Object.assign(config, { isVercel: true, shouldForwardIp: true });
-    const proxyReq = createProxyReq();
+  it.each([true, false])('strips client sent forwarded ip and verifier headers (forwarding %s)', (shouldForwardIp) => {
+    Object.assign(config, { shouldForwardIp, sharedSecret: 'shh' });
+    const inboundHeaders = { 'x-frontegg-forwarded-for': '9.9.9.9', 'x-frontegg-headers-verifier': 'client-guess' };
+    const proxyReq = createProxyReq(inboundHeaders);
 
-    invoke(proxyReq, createReq({ headers: { 'x-forwarded-for': '2.2.2.2, 3.3.3.3' } }));
+    invoke(proxyReq, createReq({ headers: inboundHeaders }));
 
-    expect(proxyReq.headers['x-frontegg-forwarded-for']).toBe('2.2.2.2');
+    expect(proxyReq.headers['x-frontegg-forwarded-for']).toBeUndefined();
+    expect(proxyReq.headers['x-frontegg-headers-verifier']).toBeUndefined();
   });
 
   it('does not forward the ip when forwarding is disabled', () => {
@@ -182,9 +204,8 @@ describe('ProxyRequestCallback client ip forwarding', () => {
     Object.assign(config, { shouldForwardIp: true });
     const proxyReq = createProxyReq();
 
-    invoke(proxyReq, createReq({ headers: { 'x-forwarded-for': '2.2.2.2' } }));
+    invoke(proxyReq, createReq({ headers: { 'x-forwarded-for': '2.2.2.2', 'cf-connecting-ip': '1.1.1.1' } }));
 
-    // proxy headers are only trusted on vercel or through a custom ip resolver
     expect(proxyReq.headers['x-frontegg-forwarded-for']).toBeUndefined();
   });
 });

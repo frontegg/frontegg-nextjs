@@ -112,17 +112,15 @@ describe('fetchUserData', () => {
     });
 
     it.each([
-      [{ 'cf-connecting-ip': '1.1.1.1', 'x-vercel-proxied-for': '2.2.2.2', 'x-real-ip': '3.3.3.3' }, '1.1.1.1'],
-      [{ 'x-vercel-proxied-for': '2.2.2.2', 'x-real-ip': '3.3.3.3', 'x-forwarded-for': '4.4.4.4' }, '2.2.2.2'],
-      [{ 'x-real-ip': '3.3.3.3', 'x-forwarded-for': '4.4.4.4' }, '3.3.3.3'],
-      [{ 'x-forwarded-for': '4.4.4.4, 5.5.5.5' }, '4.4.4.4'],
-      [{ 'x-forwarded-for': ['6.6.6.6', '7.7.7.7'] }, '6.6.6.6'],
-    ])('forwards the client ip by header precedence (%o -> %s)', async (headers, expectedIp) => {
+      { 'cf-connecting-ip': '1.1.1.1', 'x-vercel-proxied-for': '2.2.2.2', 'x-real-ip': '3.3.3.3' },
+      { 'x-forwarded-for': '4.4.4.4, 5.5.5.5' },
+    ])('does not derive a forwarded ip from client headers itself (%o)', async (headers) => {
       mockConfig.shouldForwardIp = true;
 
       await run(headers);
 
-      expect(sentHeaders()[FRONTEGG_FORWARD_IP_HEADER]).toBe(expectedIp);
+      expect(sentHeaders()).not.toHaveProperty(FRONTEGG_FORWARD_IP_HEADER);
+      expect(sentHeaders()).toMatchObject(headers);
     });
 
     it('does not add the forwarded ip header when no client ip is available', async () => {

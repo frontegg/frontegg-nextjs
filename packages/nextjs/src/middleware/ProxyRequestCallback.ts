@@ -9,10 +9,12 @@ import fronteggLogger from '../utils/fronteggLogger';
 import {
   FRONTEGG_HEADERS_VERIFIER_HEADER,
   FRONTEGG_FORWARD_IP_HEADER,
-  getClientIp,
+  getTrustedClientIp,
   FRONTEGG_VENDOR_ID_HEADER,
 } from '../api/utils';
 import { headersToRemove } from './constants';
+
+const CLIENT_CONTROLLED_IP_HEADERS = [FRONTEGG_FORWARD_IP_HEADER, FRONTEGG_HEADERS_VERIFIER_HEADER];
 
 const logger = fronteggLogger.child({ tag: 'FronteggApiMiddleware.ProxyRequestCallback' });
 /**
@@ -62,14 +64,8 @@ const ProxyRequestCallback: ProxyReqCallback<ClientRequest, NextApiRequest> = (p
      */
     proxyReq.setHeader('Accept-Encoding', 'identity');
 
-    let clientIp: string | undefined;
-
-    if (config.ipResolver) {
-      clientIp = config.ipResolver(req);
-    } else if (config.isVercel) {
-      clientIp = getClientIp(req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for']);
-    }
-
+    const clientIp = config.ipResolver ? config.ipResolver(req) : getTrustedClientIp(req.headers);
+    CLIENT_CONTROLLED_IP_HEADERS.forEach((header) => proxyReq.removeHeader(header));
     if (clientIp && config.shouldForwardIp) {
       proxyReq.setHeader(FRONTEGG_FORWARD_IP_HEADER, clientIp);
       proxyReq.setHeader(FRONTEGG_HEADERS_VERIFIER_HEADER, config.sharedSecret ?? '');

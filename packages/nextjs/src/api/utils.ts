@@ -109,10 +109,7 @@ export function buildRequestHeaders(headers: Record<string, any>): Record<string
     preparedHeaders[FRONTEGG_APPLICATION_ID_HEADER] = headers[FRONTEGG_APPLICATION_ID_HEADER];
   }
 
-  const clientIp = getClientIp(
-    headers[FRONTEGG_FORWARD_IP_HEADER] || headers['cf-connecting-ip'] || headers['x-forwarded-for']
-  );
-
+  const clientIp = getTrustedClientIp(headers);
   if (clientIp && config.shouldForwardIp) {
     preparedHeaders[FRONTEGG_FORWARD_IP_HEADER] = clientIp;
     preparedHeaders[FRONTEGG_HEADERS_VERIFIER_HEADER] = config.sharedSecret ?? '';
@@ -171,17 +168,47 @@ export function isMiddlewarePath(path: string): boolean {
   return isAuthPath;
 }
 
+const VERCEL_CLIENT_IP_HEADER = 'x-real-ip';
+
+const getTrustedClientIpHeaderName = (): string | undefined =>
+  config.clientIpHeader ?? (config.isVercel ? VERCEL_CLIENT_IP_HEADER : undefined);
+
 /**
- * Extracts the real client IP address from a raw IP string or array.
+ * Returns the client IP address from a trusted source only: the header named by
+ * `FRONTEGG_CLIENT_IP_HEADER`, or the `x-real-ip` header set by Vercel.
+ * Headers the client can set, like `x-frontegg-forwarded-for`, are never used.
+ * If the trusted header holds a list, the last entry, added by the trusted proxy, is used.
  *
- * If the input contains multiple IPs (e.g., from the `x-forwarded-for` header),
- * it returns only the first IP, which typically represents the real client.
- *
- * @param rawIp - A single IP string or an array of IPs.
- * @returns The first IP address as a string, or undefined if not available.
+ * @param headers - Incoming request headers with lower case names
  */
-export function getClientIp(rawIp?: string | string[] | null): string | undefined {
-  if (!rawIp) return undefined;
-  const ip = Array.isArray(rawIp) ? rawIp[0] : rawIp;
-  return ip.split(',')[0].trim();
+export function getTrustedClientIp(headers: Record<string, any>): string | undefined {
+  const trustedHeaderName = getTrustedClientIpHeaderName();
+  if (!trustedHeaderName) {
+    return undefined;
+  }
+  const rawValue = headers[trustedHeaderName];
+  const headerValue = Array.isArray(rawValue) ? rawValue.join(',') : rawValue;
+  if (typeof headerValue !== 'string') {
+    return undefined;
+  }
+  const ipAddresses = headerValue
+    .split(',')
+    .map((ipAddress) => ipAddress.trim())
+    .filter((ipAddress) => ipAddress.length > 0);
+  return ipAddresses[ipAddresses.length - 1];
+}
+
+/**
+ * Returns only the trusted client IP header of the incoming request headers,
+ * to pass it to {@link buildRequestHeaders} without other request headers.
+ *
+ * @param headers - Incoming request headers with lower case names
+ */
+export function pickTrustedClientIpHeader(headers: Record<string, any>): Record<string, string> {
+  const trustedHeaderName = getTrustedClientIpHeaderName();
+  const headerValue = trustedHeaderName ? headers[trustedHeaderName] : undefined;
+  if (!trustedHeaderName || typeof headerValue !== 'string') {
+    return {};
+  }
+  return { [trustedHeaderName]: headerValue };
 }
