@@ -6,6 +6,8 @@ const CONFIG_BASE = vi.hoisted(() => ({
   appUrl: 'https://app.example.com',
   isHostedLogin: false,
   ipResolver: undefined as any,
+  isVercel: false,
+  clientIpHeader: undefined as string | undefined,
 }));
 
 vi.mock('../../../src/config', () => ({ default: { ...CONFIG_BASE } }));
@@ -175,6 +177,33 @@ describe('FronteggApiMiddleware authorization header', () => {
 });
 
 describe('FronteggApiMiddleware.withOptions', () => {
+  it('passes the client ip from the ip resolver to the proxy', async () => {
+    const ipResolver = vi.fn(() => '1.2.3.4');
+    const req = createReq('/api/frontegg/user');
+
+    const { proxyOptions } = await run(FronteggApiMiddleware.withOptions({ ipResolver }), req);
+
+    expect(ipResolver).toHaveBeenCalledWith(req);
+    expect(proxyOptions.clientIp).toBe('1.2.3.4');
+  });
+
+  it.each([
+    ['the vercel x-real-ip header', { isVercel: true }, '3.3.3.3'],
+    ['the configured trusted header', { clientIpHeader: 'cf-connecting-ip' }, '1.1.1.1'],
+    ['no trusted source', {}, undefined],
+  ])('passes the client ip from %s to the proxy', async (_name, configOverrides, expectedIp) => {
+    Object.assign(config, configOverrides);
+    const req = createReq('/api/frontegg/user', {
+      'cf-connecting-ip': '1.1.1.1',
+      'x-forwarded-for': '2.2.2.2',
+      'x-real-ip': '3.3.3.3',
+    });
+
+    const { proxyOptions } = await run(FronteggApiMiddleware, req);
+
+    expect(proxyOptions.clientIp).toBe(expectedIp);
+  });
+
   it('stores the ip resolver on the config', async () => {
     const ipResolver = () => '1.2.3.4';
 

@@ -3,11 +3,12 @@ import { FronteggProxy } from './FronteggProxy';
 import { fronteggSSOPathRewrite, fronteggPathRewrite, defaultFronteggHeaders } from './constants';
 import { isInternalRequest, rewritePath } from './helpers';
 import { getSession } from '../pages';
-import { CorsOptions, FronteggApiMiddlewareType, FronteggMiddlewareOptions } from './types';
+import { CorsOptions, FronteggApiMiddlewareType, FronteggMiddlewareOptions, FronteggProxyOptions } from './types';
 import config from '../config';
 import { isFronteggLogoutUrl } from './helpers';
 import CookieManager from '../utils/cookies';
 import { getTokensFromCookie } from '../utils/sessionTokens';
+import { getTrustedClientIp } from '../api/utils';
 
 const handleCors = (req: NextApiRequest, res: NextApiResponse, corsOptions?: CorsOptions) => {
   if (!corsOptions) return;
@@ -69,10 +70,12 @@ const middlewarePromise = (req: NextApiRequest, res: NextApiResponse, options?: 
 
     handleCors(req, res, options?.cors);
 
-    FronteggProxy.web(req, res, {
+    const fronteggProxyOptions: FronteggProxyOptions = {
       ...proxyOptions,
       headers,
-    });
+      clientIp: config.ipResolver ? config.ipResolver(req) : getTrustedClientIp(req.headers),
+    };
+    FronteggProxy.web(req, res, fronteggProxyOptions);
   });
 
 /**
