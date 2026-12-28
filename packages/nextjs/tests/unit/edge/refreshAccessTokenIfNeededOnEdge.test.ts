@@ -111,7 +111,8 @@ describe('refreshAccessTokenIfNeededOnEdge', () => {
     await refreshAccessTokenIfNeededOnEdge(buildRequest('theme=dark'));
 
     expect(mocks.api.refreshTokenEmbedded).toHaveBeenCalledWith(
-      expect.objectContaining({ host: 'localhost:3000', cookie: 'theme=dark' })
+      expect.objectContaining({ host: 'localhost:3000', cookie: 'theme=dark' }),
+      undefined
     );
   });
 
@@ -126,7 +127,8 @@ describe('refreshAccessTokenIfNeededOnEdge', () => {
       expect.any(Object),
       'old-refresh',
       'client-id',
-      'client-secret'
+      'client-secret',
+      undefined
     );
     expect(mocks.api.refreshTokenEmbedded).not.toHaveBeenCalled();
   });

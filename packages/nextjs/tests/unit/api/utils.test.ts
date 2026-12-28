@@ -246,47 +246,27 @@ describe('buildRequestHeaders', () => {
 
   describe('client ip forwarding', () => {
     it('does not forward the client ip when shouldForwardIp is disabled', () => {
-      const result = buildRequestHeaders({ 'x-forwarded-for': '1.1.1.1' });
+      const result = buildRequestHeaders({ 'x-forwarded-for': '1.1.1.1' }, '1.1.1.1');
 
       expect(result).not.toHaveProperty(FRONTEGG_FORWARD_IP_HEADER);
       expect(result).not.toHaveProperty(FRONTEGG_HEADERS_VERIFIER_HEADER);
       expect(result).not.toHaveProperty(FRONTEGG_VENDOR_ID_HEADER);
     });
 
-    it('forwards the first x-forwarded-for ip with verifier and vendor headers when enabled', () => {
+    it('forwards the given client ip with verifier and vendor headers when enabled', () => {
       Object.assign(mockConfig, { shouldForwardIp: true });
 
-      const result = buildRequestHeaders({ 'x-forwarded-for': '1.1.1.1, 2.2.2.2' });
+      const result = buildRequestHeaders({ 'x-forwarded-for': '2.2.2.2' }, '1.1.1.1');
 
       expect(result[FRONTEGG_FORWARD_IP_HEADER]).toBe('1.1.1.1');
       expect(result[FRONTEGG_HEADERS_VERIFIER_HEADER]).toBe('shared-secret');
       expect(result[FRONTEGG_VENDOR_ID_HEADER]).toBe('client-id');
     });
 
-    it('prefers the frontegg forwarded header over cf-connecting-ip and x-forwarded-for', () => {
-      Object.assign(mockConfig, { shouldForwardIp: true });
-
-      const result = buildRequestHeaders({
-        [FRONTEGG_FORWARD_IP_HEADER]: '9.9.9.9',
-        'cf-connecting-ip': '8.8.8.8',
-        'x-forwarded-for': '7.7.7.7',
-      });
-
-      expect(result[FRONTEGG_FORWARD_IP_HEADER]).toBe('9.9.9.9');
-    });
-
-    it('prefers cf-connecting-ip over x-forwarded-for', () => {
-      Object.assign(mockConfig, { shouldForwardIp: true });
-
-      const result = buildRequestHeaders({ 'cf-connecting-ip': '8.8.8.8', 'x-forwarded-for': '7.7.7.7' });
-
-      expect(result[FRONTEGG_FORWARD_IP_HEADER]).toBe('8.8.8.8');
-    });
-
     it('sends an empty verifier header when no shared secret is configured', () => {
       Object.assign(mockConfig, { shouldForwardIp: true, sharedSecret: undefined });
 
-      const result = buildRequestHeaders({ 'x-forwarded-for': '1.1.1.1' });
+      const result = buildRequestHeaders({}, '1.1.1.1');
 
       expect(result[FRONTEGG_HEADERS_VERIFIER_HEADER]).toBe('');
     });

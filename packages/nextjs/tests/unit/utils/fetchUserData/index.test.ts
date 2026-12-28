@@ -4,6 +4,8 @@ import type { FronteggNextJSSession } from '../../../../src/types';
 const mockConfig = vi.hoisted(() => ({
   appId: undefined as string | undefined,
   shouldForwardIp: false,
+  isVercel: false,
+  clientIpHeader: undefined as string | undefined,
 }));
 const mockApi = vi.hoisted(() => ({
   getMe: vi.fn(),
@@ -16,7 +18,7 @@ vi.mock('../../../../src/config', () => ({ default: mockConfig }));
 vi.mock('../../../../src/api', () => mockApi);
 
 import fetchUserData from '../../../../src/utils/fetchUserData';
-import { FRONTEGG_APPLICATION_ID_HEADER, FRONTEGG_FORWARD_IP_HEADER } from '../../../../src/api/utils';
+import { FRONTEGG_APPLICATION_ID_HEADER } from '../../../../src/api/utils';
 
 const NOW_MS = new Date('2026-06-01T12:00:00Z').getTime();
 const NOW_SEC = NOW_MS / 1000;
@@ -37,11 +39,12 @@ const run = (headers: Record<string, string | string[] | undefined> = {}, sessio
   fetchUserData({ getSession: vi.fn().mockResolvedValue(session), getHeaders: vi.fn().mockResolvedValue(headers) });
 
 const sentHeaders = () => mockApi.getMe.mock.calls[0][0] as Record<string, string>;
+const sentClientIp = () => mockApi.getMe.mock.calls[0][1] as string | undefined;
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(NOW_MS);
-  Object.assign(mockConfig, { appId: undefined, shouldForwardIp: false });
+  Object.assign(mockConfig, { appId: undefined, shouldForwardIp: false, isVercel: false, clientIpHeader: undefined });
   mockApi.getMe.mockReset().mockResolvedValue(BASE_USER);
   mockApi.getTenants.mockReset().mockResolvedValue(TENANTS);
   mockApi.getEntitlements.mockReset().mockResolvedValue(ENTITLEMENTS);
@@ -86,7 +89,7 @@ describe('fetchUserData', () => {
     const expected = { cookie: 'a=1', authorization: 'Bearer access-token' };
     [mockApi.getMe, mockApi.getTenants, mockApi.getEntitlements, mockApi.getMeAuthorization].forEach((fn) => {
       expect(fn).toHaveBeenCalledTimes(1);
-      expect(fn).toHaveBeenCalledWith(expected);
+      expect(fn).toHaveBeenCalledWith(expected, undefined);
     });
   });
 
@@ -105,33 +108,32 @@ describe('fetchUserData', () => {
   });
 
   describe('ip forwarding', () => {
-    it('does not add the forwarded ip header when shouldForwardIp is disabled', async () => {
+    it('passes no client ip when shouldForwardIp is disabled', async () => {
+      mockConfig.isVercel = true;
+
       await run({ 'x-forwarded-for': '1.1.1.1' });
 
-      expect(sentHeaders()).not.toHaveProperty(FRONTEGG_FORWARD_IP_HEADER);
+      expect(sentClientIp()).toBeUndefined();
     });
 
-    it.each([
-      [{ 'cf-connecting-ip': '1.1.1.1', 'x-vercel-proxied-for': '2.2.2.2', 'x-real-ip': '3.3.3.3' }, '1.1.1.1'],
-      [{ 'x-vercel-proxied-for': '2.2.2.2', 'x-real-ip': '3.3.3.3', 'x-forwarded-for': '4.4.4.4' }, '2.2.2.2'],
-      [{ 'x-real-ip': '3.3.3.3', 'x-forwarded-for': '4.4.4.4' }, '3.3.3.3'],
-      [{ 'x-forwarded-for': '4.4.4.4, 5.5.5.5' }, '4.4.4.4'],
-      [{ 'x-forwarded-for': ['6.6.6.6', '7.7.7.7'] }, '6.6.6.6'],
-    ])('forwards the client ip by header precedence (%o -> %s)', async (headers, expectedIp) => {
-      mockConfig.shouldForwardIp = true;
+    it('passes the last entry of the configured header', async () => {
+      Object.assign(mockConfig, { shouldForwardIp: true, clientIpHeader: 'x-forwarded-for' });
 
-      await run(headers);
+      await run({ 'x-forwarded-for': ['6.6.6.6', '7.7.7.7'] });
 
-      expect(sentHeaders()[FRONTEGG_FORWARD_IP_HEADER]).toBe(expectedIp);
+      expect(sentClientIp()).toBe('7.7.7.7');
     });
 
-    it('does not add the forwarded ip header when no client ip is available', async () => {
-      mockConfig.shouldForwardIp = true;
+    it.each(['cf-connecting-ip', 'x-vercel-proxied-for', 'x-real-ip', 'x-forwarded-for'])(
+      'passes no client ip from %s without a trusted source',
+      async (header) => {
+        mockConfig.shouldForwardIp = true;
 
-      await run({});
+        await run({ [header]: '1.1.1.1' });
 
-      expect(sentHeaders()).not.toHaveProperty(FRONTEGG_FORWARD_IP_HEADER);
-    });
+        expect(sentClientIp()).toBeUndefined();
+      }
+    );
   });
 
   it('returns an empty object when the /me request fails', async () => {

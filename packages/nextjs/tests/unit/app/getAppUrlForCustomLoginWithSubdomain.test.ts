@@ -1,7 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('../../../src/api', () => ({ getPublicSettings: vi.fn() }));
-vi.mock('../../../src/api/utils', () => ({ CUSTOM_LOGIN_HEADER: 'frontegg-login-alias' }));
+vi.mock('../../../src/api/utils', () => ({
+  CUSTOM_LOGIN_HEADER: 'frontegg-login-alias',
+  resolveTrustedClientIp: vi.fn(() => '1.1.1.1'),
+}));
 vi.mock('../../../src/app/helpers', () => ({ getAppHeaders: vi.fn() }));
 
 import { getPublicSettings } from '../../../src/api';
@@ -59,11 +62,10 @@ describe('getAppUrlForCustomLoginWithSubdomain', () => {
 
     const result = await getAppUrlForCustomLoginWithSubdomain(0);
 
-    expect(mockedGetPublicSettings).toHaveBeenCalledWith({
-      host: 'acme.example.com',
-      cookie: 'c',
-      'frontegg-login-alias': 'acme',
-    });
+    expect(mockedGetPublicSettings).toHaveBeenCalledWith(
+      { host: 'acme.example.com', cookie: 'c', 'frontegg-login-alias': 'acme' },
+      '1.1.1.1'
+    );
     expect(result).toBe('https://acme.example.com');
     expect((global as any).customLoginAppUrl).toBe('https://acme.example.com');
   });

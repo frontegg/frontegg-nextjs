@@ -47,11 +47,7 @@ import CookieManager from '../../../../src/utils/cookies';
 import * as helpers from '../../../../src/utils/refreshAccessTokenIfNeeded/helpers';
 import createSession from '../../../../src/utils/createSession';
 import { createSessionFromAccessToken } from '../../../../src/utils/sessionTokens';
-import {
-  FRONTEGG_FORWARD_IP_HEADER,
-  FRONTEGG_HEADERS_VERIFIER_HEADER,
-  FRONTEGG_VENDOR_ID_HEADER,
-} from '../../../../src/api/utils';
+import { FRONTEGG_FORWARD_IP_HEADER, FRONTEGG_HEADERS_VERIFIER_HEADER } from '../../../../src/api/utils';
 
 const mockedCookieManager = vi.mocked(CookieManager);
 const mockedHelpers = vi.mocked(helpers);
@@ -200,55 +196,20 @@ describe('refreshAccessTokenIfNeeded — runtime + hosted-login branches', () =>
 
 // ---------- Embedded + IP forwarding ----------
 describe('refreshAccessTokenIfNeeded — embedded + ip forwarding', () => {
-  it('forwards client ip headers when shouldForwardIp=true and ip available', async () => {
+  it('does not copy the forwarded ip or the shared secret into the incoming request headers', async () => {
     (config as any).shouldForwardIp = true;
     mockedHelpers.refreshAccessTokenEmbedded.mockResolvedValueOnce(null);
 
     const { req, res } = mockNextPageContext({
       url: '/',
-      headers: { 'x-forwarded-for': '1.2.3.4, 10.0.0.1' },
-      remoteAddress: '9.9.9.9',
+      headers: { 'x-forwarded-for': '1.2.3.4' },
+      remoteAddress: '5.6.7.8',
     });
 
-    await refreshAccessTokenIfNeeded({ req, res, pathname: '/' } as any);
-    // first hop of x-forwarded-for wins over the socket address
-    expect((req as any).headers[FRONTEGG_FORWARD_IP_HEADER]).toBe('1.2.3.4');
-    expect((req as any).headers[FRONTEGG_HEADERS_VERIFIER_HEADER]).toBe('shh');
-    expect((req as any).headers[FRONTEGG_VENDOR_ID_HEADER]).toBe('abc-def-ghi');
-    expect(mockedHelpers.refreshAccessTokenEmbedded).toHaveBeenCalledWith(req);
-  });
-
-  it('prefers cf-connecting-ip over x-forwarded-for', async () => {
-    (config as any).shouldForwardIp = true;
-    mockedHelpers.refreshAccessTokenEmbedded.mockResolvedValueOnce(null);
-
-    const { req, res } = mockNextPageContext({
-      url: '/',
-      headers: { 'cf-connecting-ip': '7.7.7.7', 'x-forwarded-for': '1.2.3.4' },
-    });
-
-    await refreshAccessTokenIfNeeded({ req, res, pathname: '/' } as any);
-    expect((req as any).headers[FRONTEGG_FORWARD_IP_HEADER]).toBe('7.7.7.7');
-  });
-
-  it('uses socket.remoteAddress as ip fallback', async () => {
-    (config as any).shouldForwardIp = true;
-    mockedHelpers.refreshAccessTokenEmbedded.mockResolvedValueOnce(null);
-
-    const { req, res } = mockNextPageContext({ url: '/', remoteAddress: '5.6.7.8' });
-    await refreshAccessTokenIfNeeded({ req, res, pathname: '/' } as any);
-    expect((req as any).headers[FRONTEGG_FORWARD_IP_HEADER]).toBe('5.6.7.8');
-  });
-
-  it('does NOT forward ip when shouldForwardIp=false', async () => {
-    (config as any).shouldForwardIp = false;
-    mockedHelpers.refreshAccessTokenEmbedded.mockResolvedValueOnce(null);
-
-    const { req, res } = mockNextPageContext({ url: '/', headers: { 'x-forwarded-for': '1.2.3.4' } });
     await refreshAccessTokenIfNeeded({ req, res, pathname: '/' } as any);
     expect((req as any).headers[FRONTEGG_FORWARD_IP_HEADER]).toBeUndefined();
     expect((req as any).headers[FRONTEGG_HEADERS_VERIFIER_HEADER]).toBeUndefined();
-    expect((req as any).headers[FRONTEGG_VENDOR_ID_HEADER]).toBeUndefined();
+    expect(mockedHelpers.refreshAccessTokenEmbedded).toHaveBeenCalledWith(req);
   });
 });
 

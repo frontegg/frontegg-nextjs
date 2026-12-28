@@ -8,7 +8,8 @@ const CONFIG_BASE = vi.hoisted(() => ({
   clientId: 'abc-def-ghi',
   clientSecret: 'super-secret',
   shouldForwardIp: false,
-  sharedSecret: undefined as string | undefined,
+  isVercel: false,
+  clientIpHeader: undefined as string | undefined,
   isSSL: true,
   rewriteCookieByAppId: false,
   appId: undefined as string | undefined,
@@ -47,6 +48,8 @@ const mockedVerify = vi.mocked(JwtManager.verify);
 const mockedSeal = vi.mocked(encryptionEdge.sealTokens);
 const mockedCreateSession = vi.mocked(createSession);
 const mockedRefresh = vi.mocked(refreshAccessTokenIfNeededOnEdge);
+
+const sentClientIp = () => mockedExchange.mock.calls[0][5];
 
 const SESSION = { accessToken: 'a', refreshToken: 'r', user: { sub: 'u' } } as any;
 const EXP = Math.floor(Date.now() / 1000) + 3600;
@@ -210,62 +213,49 @@ describe('handleHostedLoginCallback', () => {
     expect(response.headers.get('set-cookie')).toBeNull();
   });
 
-  it('forwards the cloudflare client ip of a fetch request when ip forwarding is enabled', async () => {
-    Object.assign(config, { shouldForwardIp: true, sharedSecret: 'shh' });
+  it('passes the client ip of the configured header to the code exchange', async () => {
+    Object.assign(config, { shouldForwardIp: true, clientIpHeader: 'x-real-ip' });
     mockExchange({ access_token: 'access' });
     const request = new Request('https://app.example.com/oauth/callback?code=xyz', {
-      headers: { 'cf-connecting-ip': '1.1.1.1', 'x-forwarded-for': '2.2.2.2' },
+      headers: { 'x-real-ip': '1.1.1.1', 'x-forwarded-for': '2.2.2.2' },
     });
 
     await handleHostedLoginCallback(request, '/oauth/callback', new URLSearchParams('code=xyz'));
 
-    const headers = mockedExchange.mock.calls[0][0];
-    expect(headers['x-frontegg-forwarded-for']).toBe('1.1.1.1');
-    expect(headers['x-frontegg-headers-verifier']).toBe('shh');
-    expect(headers['frontegg-vendor-id']).toBe('abc-def-ghi');
+    expect(sentClientIp()).toBe('1.1.1.1');
   });
 
-  it('forwards the first x-forwarded-for ip of a node request with an empty verifier by default', async () => {
-    Object.assign(config, { shouldForwardIp: true });
-    mockExchange({ access_token: 'access' });
-    const request = { headers: { 'x-forwarded-for': '3.3.3.3, 4.4.4.4' } } as any;
-
-    await handleHostedLoginCallback(request, '/oauth/callback', new URLSearchParams('code=xyz'));
-
-    const headers = mockedExchange.mock.calls[0][0];
-    expect(headers['x-frontegg-forwarded-for']).toBe('3.3.3.3');
-    expect(headers['x-frontegg-headers-verifier']).toBe('');
-  });
-
-  it('falls back to the socket address of a node request without proxy headers', async () => {
-    Object.assign(config, { shouldForwardIp: true });
-    mockExchange({ access_token: 'access' });
-    const request = { headers: {}, socket: { remoteAddress: '5.5.5.5' } } as any;
-
-    await handleHostedLoginCallback(request, '/oauth/callback', new URLSearchParams('code=xyz'));
-
-    expect(mockedExchange.mock.calls[0][0]['x-frontegg-forwarded-for']).toBe('5.5.5.5');
-  });
-
-  it('falls back to the socket address of a fetch request without proxy headers', async () => {
-    Object.assign(config, { shouldForwardIp: true });
-    mockExchange({ access_token: 'access' });
-    const request = Object.assign(new Request('https://app.example.com/oauth/callback?code=xyz'), {
-      socket: { remoteAddress: '6.6.6.6' },
-    });
-
-    await handleHostedLoginCallback(request, '/oauth/callback', new URLSearchParams('code=xyz'));
-
-    expect(mockedExchange.mock.calls[0][0]['x-frontegg-forwarded-for']).toBe('6.6.6.6');
-  });
-
-  it('does not forward the ip when forwarding is disabled', async () => {
+  it('passes the vercel client ip of a node request to the code exchange', async () => {
+    Object.assign(config, { shouldForwardIp: true, isVercel: true });
     mockExchange({ access_token: 'access' });
     const request = { headers: { 'x-forwarded-for': '3.3.3.3' } } as any;
 
     await handleHostedLoginCallback(request, '/oauth/callback', new URLSearchParams('code=xyz'));
 
-    expect(mockedExchange.mock.calls[0][0]['x-frontegg-forwarded-for']).toBeUndefined();
+    expect(sentClientIp()).toBe('3.3.3.3');
+  });
+
+  it.each([
+    ['caller-sent headers', { 'cf-connecting-ip': '1.1.1.1', 'x-forwarded-for': '2.2.2.2' }],
+    ['the socket address', {}],
+  ])('does not forward %s without a trusted source', async (_name, headers) => {
+    Object.assign(config, { shouldForwardIp: true });
+    mockExchange({ access_token: 'access' });
+    const request = { headers, socket: { remoteAddress: '5.5.5.5' } } as any;
+
+    await handleHostedLoginCallback(request, '/oauth/callback', new URLSearchParams('code=xyz'));
+
+    expect(sentClientIp()).toBeUndefined();
+  });
+
+  it('does not forward the ip when forwarding is disabled', async () => {
+    Object.assign(config, { isVercel: true });
+    mockExchange({ access_token: 'access' });
+    const request = { headers: { 'x-forwarded-for': '3.3.3.3' } } as any;
+
+    await handleHostedLoginCallback(request, '/oauth/callback', new URLSearchParams('code=xyz'));
+
+    expect(sentClientIp()).toBeUndefined();
   });
 
   it('propagates a failed token verification on the callback route', async () => {

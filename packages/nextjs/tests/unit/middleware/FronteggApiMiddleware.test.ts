@@ -175,14 +175,6 @@ describe('FronteggApiMiddleware authorization header', () => {
 });
 
 describe('FronteggApiMiddleware.withOptions', () => {
-  it('stores the ip resolver on the config', async () => {
-    const ipResolver = () => '1.2.3.4';
-
-    await run(FronteggApiMiddleware.withOptions({ ipResolver }), createReq('/api/frontegg/user'));
-
-    expect(config.ipResolver).toBe(ipResolver);
-  });
-
   it('applies the cors defaults to internal requests from an allowed origin', async () => {
     const req = createReq('/api/frontegg/user', { host: 'app.example.com', origin: 'https://site.example.com' });
 
