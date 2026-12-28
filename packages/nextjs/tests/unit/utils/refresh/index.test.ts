@@ -36,7 +36,7 @@ vi.mock('../../../../src/utils/encryption', () => ({
   default: { sealTokens: vi.fn(), unsealTokens: vi.fn() },
 }));
 
-vi.mock('../../../../src/common', () => ({
+vi.mock('../../../../src/utils/sessionTokens', () => ({
   createSessionFromAccessToken: vi.fn(),
   getTokensFromCookie: vi.fn(),
 }));
@@ -46,7 +46,7 @@ import config from '../../../../src/config';
 import CookieManager from '../../../../src/utils/cookies';
 import * as helpers from '../../../../src/utils/refreshAccessTokenIfNeeded/helpers';
 import createSession from '../../../../src/utils/createSession';
-import { createSessionFromAccessToken } from '../../../../src/common';
+import { createSessionFromAccessToken } from '../../../../src/utils/sessionTokens';
 import { FRONTEGG_FORWARD_IP_HEADER, FRONTEGG_HEADERS_VERIFIER_HEADER } from '../../../../src/api/utils';
 
 const mockedCookieManager = vi.mocked(CookieManager);
@@ -138,12 +138,13 @@ describe('refreshAccessTokenIfNeeded — runtime + hosted-login branches', () =>
     mockedHelpers.isRuntimeNextRequest.mockReturnValue(true);
     mockedCookieManager.getSessionCookieFromRequest.mockReturnValue('seal');
     mockedCreateSession.mockResolvedValueOnce(undefined);
-    // refresh path returns null response → null result
-    mockedHelpers.refreshAccessTokenEmbedded.mockResolvedValueOnce(null);
+    // refresh is rejected → null result and cookies cleared
+    mockedHelpers.refreshAccessTokenEmbedded.mockResolvedValueOnce(mockRefreshResponse({ ok: false, status: 401 }));
 
     const { req, res } = mockNextPageContext({ url: '/_next/data/page.json' });
     const result = await refreshAccessTokenIfNeeded({ req, res, pathname: '/' } as any);
     expect(result).toBeNull();
+    expect(mockedHelpers.refreshAccessTokenEmbedded).toHaveBeenCalledWith(req);
     expect(mockedCookieManager.removeCookies).toHaveBeenCalled();
   });
 
@@ -156,17 +157,28 @@ describe('refreshAccessTokenIfNeeded — runtime + hosted-login branches', () =>
     const { req, res } = mockNextPageContext({ url: '/some/page' });
     const result = await refreshAccessTokenIfNeeded({ req, res, pathname: '/' } as any);
     expect(result).toBe(session);
+    expect(mockedCookieManager.getSessionCookieFromRequest).toHaveBeenCalledWith(req);
+    expect(mockedHelpers.refreshAccessTokenEmbedded).not.toHaveBeenCalled();
   });
 
   it('isHostedLogin + isOauthCallback removes cookies and continues', async () => {
     (config as any).isHostedLogin = true;
     mockedHelpers.isOauthCallback.mockReturnValue(true);
-    // refreshAccessTokenHostedLogin returns null → end with removeCookies + null
     mockedHelpers.refreshAccessTokenHostedLogin.mockResolvedValueOnce(null);
 
     const { req, res } = mockNextPageContext({ url: '/oauth/callback?code=1' });
     const result = await refreshAccessTokenIfNeeded({ req, res, pathname: '/' } as any);
-    expect(mockedCookieManager.removeCookies).toHaveBeenCalled();
+    // once for the callback itself; a refresh with no response keeps the remaining cookies
+    expect(mockedCookieManager.removeCookies).toHaveBeenCalledTimes(1);
+    expect(mockedCookieManager.removeCookies).toHaveBeenNthCalledWith(1, {
+      isSecured: true,
+      cookieDomain: 'example.com',
+      res,
+      req,
+    });
+    // "continues": the hosted-login refresh is still attempted
+    expect(mockedHelpers.refreshAccessTokenHostedLogin).toHaveBeenCalledWith(req);
+    expect(mockedHelpers.refreshAccessTokenEmbedded).not.toHaveBeenCalled();
     expect(result).toBeNull();
   });
 
@@ -203,12 +215,12 @@ describe('refreshAccessTokenIfNeeded — embedded + ip forwarding', () => {
 
 // ---------- Refresh-response handling ----------
 describe('refreshAccessTokenIfNeeded — refresh response handling', () => {
-  it('returns null and removes cookies when refresh response is null', async () => {
+  it('returns null and keeps cookies when the refresh gets no response', async () => {
     mockedHelpers.refreshAccessTokenEmbedded.mockResolvedValueOnce(null);
     const { req, res } = mockNextPageContext({ url: '/' });
     const result = await refreshAccessTokenIfNeeded({ req, res, pathname: '/' } as any);
     expect(result).toBeNull();
-    expect(mockedCookieManager.removeCookies).toHaveBeenCalled();
+    expect(mockedCookieManager.removeCookies).not.toHaveBeenCalled();
   });
 
   it('returns null and removes cookies when refresh response is not ok', async () => {
@@ -225,6 +237,8 @@ describe('refreshAccessTokenIfNeeded — refresh response handling', () => {
     const { req, res } = mockNextPageContext({ url: '/' });
     const result = await refreshAccessTokenIfNeeded({ req, res, pathname: '/' } as any);
     expect(result).toBeNull();
+    expect((res as any).setHeader).not.toHaveBeenCalled();
+    expect(mockedHelpers.saveForwardedSession).not.toHaveBeenCalled();
   });
 
   it('returns full session and sets set-cookie on success path', async () => {
@@ -232,16 +246,46 @@ describe('refreshAccessTokenIfNeeded — refresh response handling', () => {
     mockedHelpers.refreshAccessTokenEmbedded.mockResolvedValueOnce(mockRefreshResponse());
     mockedCreateSessionFromAccessToken.mockResolvedValueOnce(['sealed', decoded, 'rt-1'] as any);
 
+    mockedCookieManager.modifySetCookie.mockReturnValue(['fe_refresh=modified; Path=/']);
+
     const { req, res } = mockNextPageContext({ url: '/' });
     const result = await refreshAccessTokenIfNeeded({ req, res, pathname: '/' } as any);
 
-    expect(result).toMatchObject({
+    expect(result).toEqual({
       accessToken: 'access-token-value',
       user: decoded,
       refreshToken: 'rt-1',
     });
-    expect((res as any).setHeader).toHaveBeenCalledWith('set-cookie', expect.any(Array));
-    expect(mockedHelpers.saveForwardedSession).toHaveBeenCalled();
+    expect(mockedCreateSessionFromAccessToken).toHaveBeenCalledWith({
+      accessToken: 'access-token-value',
+      refreshToken: 'refresh-token-value',
+    });
+    // session cookie expiry is derived from the jwt exp (seconds -> ms)
+    expect(mockedCookieManager.create).toHaveBeenCalledWith({
+      value: 'sealed',
+      expires: new Date(decoded.exp * 1000),
+      secure: true,
+      req,
+    });
+    // modified upstream cookies first, then the new session cookie
+    expect((res as any).setHeader).toHaveBeenCalledWith('set-cookie', [
+      'fe_refresh=modified; Path=/',
+      'fe_session=cookie-value; Path=/',
+    ]);
+    expect(mockedHelpers.saveForwardedSession).toHaveBeenCalledWith(res, result);
+  });
+
+  it('reads the access token from a snake_case access_token response body', async () => {
+    const { decoded } = mockJwt();
+    mockedHelpers.refreshAccessTokenEmbedded.mockResolvedValueOnce(
+      mockRefreshResponse({ jsonBody: { access_token: 'snake-access', refresh_token: 'snake-refresh' } })
+    );
+    mockedCreateSessionFromAccessToken.mockResolvedValueOnce(['sealed', decoded, 'snake-refresh'] as any);
+
+    const { req, res } = mockNextPageContext({ url: '/' });
+    const result = await refreshAccessTokenIfNeeded({ req, res, pathname: '/' } as any);
+
+    expect(result?.accessToken).toBe('snake-access');
   });
 });
 
@@ -284,7 +328,8 @@ describe('refreshAccessTokenIfNeeded — set-cookie shims + error path', () => {
 
     const { req, res } = mockNextPageContext({ url: '/' });
     await refreshAccessTokenIfNeeded({ req, res, pathname: '/' } as any);
-    expect(mockedCookieManager.modifySetCookie).toHaveBeenCalled();
+    // headers.get() yields a single (comma-joined) string rather than an array
+    expect(mockedCookieManager.modifySetCookie).toHaveBeenCalledWith('g=1', true);
   });
 
   it('falls back to empty array when no set-cookie surface present', async () => {

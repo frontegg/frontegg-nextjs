@@ -3,7 +3,7 @@ import CookieManager from '../cookies';
 import { NextApiRequest } from 'next/dist/shared/lib/utils';
 import api from '../../api';
 import { resolveTrustedClientIp } from '../../api/utils';
-import { getTokensFromCookie } from '../../common';
+import { getTokensFromCookie } from '../sessionTokens';
 import { IncomingMessage } from 'http';
 import config from '../../config';
 

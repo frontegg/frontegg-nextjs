@@ -1,119 +1,247 @@
+// @vitest-environment node
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'events';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-// @ts-expect-error http-proxy ships no types for its internal passes
-import { XHeaders } from 'http-proxy/lib/http-proxy/passes/web-incoming';
 
-vi.mock('../../../src/config', () => ({
-  default: {
-    cookieName: 'fe_session',
-    rewriteCookieByAppId: false,
-    appId: undefined,
-    clientId: 'vendor-id',
-    sharedSecret: 'shared-secret',
-    shouldForwardIp: true,
-    isVercel: false,
-    clientIpHeader: undefined,
-    isHostedLogin: false,
-  },
+const CONFIG_BASE = vi.hoisted(() => ({
+  appUrl: 'https://app.example.com',
+  isHostedLogin: false,
+  ipResolver: undefined as any,
 }));
+
+vi.mock('../../../src/config', () => ({ default: { ...CONFIG_BASE } }));
 vi.mock('../../../src/middleware/FronteggProxy', () => ({ FronteggProxy: { web: vi.fn() } }));
 vi.mock('../../../src/pages', () => ({ getSession: vi.fn() }));
-vi.mock('../../../src/common', () => ({ getTokensFromCookie: vi.fn() }));
-vi.mock('../../../src/utils/cookies', () => ({
-  default: { parseCookieHeader: () => ({}), getSessionCookieFromRequest: vi.fn() },
-}));
+vi.mock('../../../src/utils/cookies', () => ({ default: { getSessionCookieFromRequest: vi.fn() } }));
+vi.mock('../../../src/utils/sessionTokens', () => ({ getTokensFromCookie: vi.fn() }));
 
 import config from '../../../src/config';
 import { FronteggProxy } from '../../../src/middleware/FronteggProxy';
+import { getSession } from '../../../src/pages';
+import CookieManager from '../../../src/utils/cookies';
+import { getTokensFromCookie } from '../../../src/utils/sessionTokens';
 import { FronteggApiMiddleware } from '../../../src/middleware';
-import ProxyRequestCallback from '../../../src/middleware/ProxyRequestCallback';
-import { resolveTrustedClientIp } from '../../../src/api/utils';
 
-const CLIENT_IP = '198.51.100.7';
-const LOAD_BALANCER_IP = '::ffff:10.0.0.5';
-const LOGIN_BODY = { email: 'user@example.com' };
+const mockedWeb = vi.mocked(FronteggProxy.web);
+const mockedGetSession = vi.mocked(getSession);
+const mockedGetSessionCookie = vi.mocked(CookieManager.getSessionCookieFromRequest);
+const mockedGetTokensFromCookie = vi.mocked(getTokensFromCookie);
 
-let outgoingHeaders: Record<string, unknown>;
-const proxyReq = {
-  setHeader: (name: string, value: unknown) => {
-    outgoingHeaders[name.toLowerCase()] = value;
-  },
-  removeHeader: (name: string) => {
-    delete outgoingHeaders[name.toLowerCase()];
-  },
-  write: vi.fn(),
+const createReq = (url: string | undefined, headers: Record<string, string> = {}) => ({ url, headers }) as any;
+
+const createRes = () => {
+  const headers: Record<string, string> = {};
+  return Object.assign(new EventEmitter(), {
+    headers,
+    setHeader: vi.fn((name: string, value: string) => {
+      headers[name] = value;
+    }),
+    removeHeader: vi.fn((name: string) => {
+      delete headers[name];
+    }),
+  }) as any;
 };
 
-// Same order as http-proxy: the XHeaders pass mutates req.headers, then the stream pass emits proxyReq
-vi.mocked(FronteggProxy.web).mockImplementation(((req: any, res: any, options: any) => {
-  XHeaders(req, res, { xfwd: true });
-  outgoingHeaders = { ...req.headers };
-  ProxyRequestCallback(proxyReq as any, req, res, options);
-  res.emit('close');
-}) as any);
-
-const proxyLoginRequest = async (headers: Record<string, string>, ipResolver?: (request: any) => any) => {
-  const req = {
-    url: '/api/frontegg/identity/resources/auth/v1/user',
-    method: 'POST',
-    headers: { host: 'app.example.com', ...headers },
-    connection: { remoteAddress: LOAD_BALANCER_IP },
-    socket: { remoteAddress: LOAD_BALANCER_IP },
-    body: LOGIN_BODY,
-  };
-  const res = Object.assign(new EventEmitter(), { setHeader: vi.fn(), removeHeader: vi.fn() });
-  const middleware = ipResolver ? FronteggApiMiddleware.withOptions({ ipResolver }) : FronteggApiMiddleware;
-  await middleware(req as any, res as any);
-  return { req, forwardedIp: outgoingHeaders['x-frontegg-forwarded-for'] };
+/** Resolves the middleware promise by simulating the proxy closing the response once it was handed the request. */
+const run = async (handler: (req: any, res: any) => Promise<void>, req: any, res = createRes()) => {
+  mockedWeb.mockImplementationOnce(((_req: any, response: any) => response.emit('close')) as any);
+  await handler(req, res);
+  return { res, proxyOptions: mockedWeb.mock.calls[0]?.[2] as any };
 };
 
 beforeEach(() => {
-  Object.assign(config, { isVercel: false, clientIpHeader: undefined, shouldForwardIp: true });
+  Object.assign(config, CONFIG_BASE);
+  vi.stubEnv('FRONTEGG_BASE_URL', 'https://auth.example.com');
+  // pin the env flags the middleware branches on, so values from the host environment cannot leak in
+  vi.stubEnv('FRONTEGG_TEST_URL', '');
+  vi.stubEnv('FRONTEGG_SECURE_JWT_ENABLED', '');
 });
 
-describe('FronteggApiMiddleware client ip forwarding', () => {
-  it('forwards the client ip from x-forwarded-for as it arrived, before http-proxy appends the load balancer', async () => {
-    Object.assign(config, { clientIpHeader: 'x-forwarded-for' });
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
-    const { req, forwardedIp } = await proxyLoginRequest({ 'x-forwarded-for': CLIENT_IP });
+describe('FronteggApiMiddleware routing', () => {
+  it('strips the /api prefix and proxies to the frontegg base url', async () => {
+    const req = createReq('/api/frontegg/identity/resources/auth/v1/user');
 
-    expect(req.headers['x-forwarded-for']).toBe(`${CLIENT_IP},${LOAD_BALANCER_IP}`);
-    expect(forwardedIp).toBe(CLIENT_IP);
-    expect(outgoingHeaders['x-frontegg-headers-verifier']).toBe('shared-secret');
+    const { proxyOptions } = await run(FronteggApiMiddleware, req);
+
+    expect(req.url).toBe('/frontegg/identity/resources/auth/v1/user');
+    expect(mockedWeb).toHaveBeenCalledWith(req, expect.anything(), {
+      target: 'https://auth.example.com',
+      headers: {},
+    });
+    expect(proxyOptions.headers).toEqual({});
   });
 
-  it('forwards the first entry of a list returned by the ipResolver', async () => {
-    const { forwardedIp } = await proxyLoginRequest(
-      { 'x-forwarded-for': `${CLIENT_IP}, 10.0.0.1` },
-      (request) => request.headers['x-forwarded-for']
+  it('rewrites the saml callback to the gateway route', async () => {
+    const req = createReq('/api/frontegg/saml/callback');
+
+    await run(FronteggApiMiddleware, req);
+
+    expect(req.url).toBe('/auth/saml/callback');
+  });
+
+  it('treats a missing url as the root path', async () => {
+    const req = createReq(undefined);
+
+    await run(FronteggApiMiddleware, req);
+
+    expect(req.url).toBe('/');
+  });
+
+  it('targets the test url for the middleware test route when configured', async () => {
+    vi.stubEnv('FRONTEGG_TEST_URL', 'http://localhost:9999');
+
+    const { proxyOptions } = await run(FronteggApiMiddleware, createReq('/api/frontegg/middleware-test'));
+
+    expect(proxyOptions.target).toBe('http://localhost:9999');
+  });
+
+  it('keeps the base url for other routes even when a test url is configured', async () => {
+    vi.stubEnv('FRONTEGG_TEST_URL', 'http://localhost:9999');
+
+    const { proxyOptions } = await run(FronteggApiMiddleware, createReq('/api/frontegg/other'));
+
+    expect(proxyOptions.target).toBe('https://auth.example.com');
+  });
+});
+
+describe('FronteggApiMiddleware authorization header', () => {
+  it('adds the session access token when secure jwt is enabled', async () => {
+    vi.stubEnv('FRONTEGG_SECURE_JWT_ENABLED', 'true');
+    mockedGetSession.mockResolvedValue({ accessToken: 'session-token' } as any);
+    const req = createReq('/api/frontegg/user');
+
+    const { res, proxyOptions } = await run(FronteggApiMiddleware, req);
+
+    expect(mockedGetSession).toHaveBeenCalledWith(req, res);
+    expect(proxyOptions.headers).toEqual({ authorization: 'Bearer session-token' });
+  });
+
+  it('omits the authorization header when there is no secure session', async () => {
+    vi.stubEnv('FRONTEGG_SECURE_JWT_ENABLED', 'true');
+    mockedGetSession.mockResolvedValue(undefined);
+
+    const { proxyOptions } = await run(FronteggApiMiddleware, createReq('/api/frontegg/user'));
+
+    expect(proxyOptions.headers).toEqual({});
+  });
+
+  it('does not read the session when secure jwt is disabled', async () => {
+    await run(FronteggApiMiddleware, createReq('/api/frontegg/user'));
+
+    expect(mockedGetSession).not.toHaveBeenCalled();
+  });
+
+  it('authorizes hosted logout with tokens from the session cookie', async () => {
+    Object.assign(config, { isHostedLogin: true });
+    mockedGetSessionCookie.mockReturnValue('sealed-cookie');
+    mockedGetTokensFromCookie.mockResolvedValue({ accessToken: 'cookie-token', refreshToken: 'r' });
+
+    const { proxyOptions } = await run(FronteggApiMiddleware, createReq('/api/frontegg/oauth/logout'));
+
+    expect(mockedGetTokensFromCookie).toHaveBeenCalledWith('sealed-cookie');
+    expect(proxyOptions.headers).toEqual({ authorization: 'Bearer cookie-token' });
+  });
+
+  it('sends hosted logout without authorization when the cookie holds no tokens', async () => {
+    Object.assign(config, { isHostedLogin: true });
+    mockedGetTokensFromCookie.mockResolvedValue(undefined);
+
+    const { proxyOptions } = await run(FronteggApiMiddleware, createReq('/api/frontegg/oauth/logout'));
+
+    expect(proxyOptions.headers).toEqual({});
+  });
+
+  it('prefers the secure session token over the cookie on hosted logout', async () => {
+    Object.assign(config, { isHostedLogin: true });
+    vi.stubEnv('FRONTEGG_SECURE_JWT_ENABLED', 'true');
+    mockedGetSession.mockResolvedValue({ accessToken: 'session-token' } as any);
+
+    const { proxyOptions } = await run(FronteggApiMiddleware, createReq('/api/frontegg/oauth/logout'));
+
+    expect(mockedGetTokensFromCookie).not.toHaveBeenCalled();
+    expect(proxyOptions.headers).toEqual({ authorization: 'Bearer session-token' });
+  });
+
+  it('does not read cookie tokens for non logout routes on hosted login', async () => {
+    Object.assign(config, { isHostedLogin: true });
+
+    await run(FronteggApiMiddleware, createReq('/api/frontegg/user'));
+
+    expect(mockedGetTokensFromCookie).not.toHaveBeenCalled();
+  });
+});
+
+describe('FronteggApiMiddleware.withOptions', () => {
+  it('applies the cors defaults to internal requests from an allowed origin', async () => {
+    const req = createReq('/api/frontegg/user', { host: 'app.example.com', origin: 'https://site.example.com' });
+
+    const { res } = await run(
+      FronteggApiMiddleware.withOptions({ cors: { allowedOrigins: ['https://site.example.com'] } }),
+      req
     );
 
-    expect(forwardedIp).toBe(CLIENT_IP);
+    expect(res.headers).toEqual({
+      'Access-Control-Allow-Origin': 'https://site.example.com',
+      'Access-Control-Allow-Methods': 'GET,POST,PUT,DELETE,PATCH,OPTIONS',
+      'Access-Control-Allow-Headers':
+        'Content-Type,Authorization,x-frontegg-framework,x-frontegg-sdk,frontegg-source,frontegg-requested-application-id',
+      'Access-Control-Allow-Credentials': 'true',
+    });
   });
 
-  it.each([
-    ['returns a header array', () => [CLIENT_IP]],
-    [
-      'throws',
-      () => {
-        throw new Error('no socket');
-      },
-    ],
-  ])('still proxies the request body when the ipResolver %s', async (_name, ipResolver) => {
-    const { forwardedIp } = await proxyLoginRequest({}, ipResolver);
+  it('removes the allow origin header for an origin that is not allowed', async () => {
+    const req = createReq('/api/frontegg/user', { host: 'app.example.com', origin: 'https://evil.com' });
 
-    expect(forwardedIp).toBeUndefined();
-    expect(proxyReq.write).toHaveBeenCalledWith(JSON.stringify(LOGIN_BODY));
+    const { res } = await run(
+      FronteggApiMiddleware.withOptions({ cors: { allowedOrigins: ['https://site.example.com'] } }),
+      req
+    );
+
+    expect(res.removeHeader).toHaveBeenCalledWith('Access-Control-Allow-Origin');
+    expect(res.headers['Access-Control-Allow-Origin']).toBeUndefined();
   });
 
-  it('does not make the ipResolver a source for the other paths', async () => {
-    Object.assign(config, { isVercel: true });
-    const ipResolver = vi.fn(() => '203.0.113.20');
+  it('applies custom methods, merged headers and disabled credentials', async () => {
+    const req = createReq('/api/frontegg/user', { host: 'app.example.com' });
 
-    const { forwardedIp } = await proxyLoginRequest({ 'x-forwarded-for': CLIENT_IP }, ipResolver);
+    const { res } = await run(
+      FronteggApiMiddleware.withOptions({
+        cors: { allowedMethods: ['GET'], allowedHeaders: ['X-Custom', 'Authorization'], allowCredentials: false },
+      }),
+      req
+    );
 
-    expect(forwardedIp).toBe('203.0.113.20');
-    expect(resolveTrustedClientIp({ headers: { 'x-forwarded-for': CLIENT_IP } })).toBe(CLIENT_IP);
-    expect(ipResolver).toHaveBeenCalledTimes(1);
+    expect(res.headers['Access-Control-Allow-Methods']).toBe('GET');
+    expect(res.headers['Access-Control-Allow-Headers'].split(',')).toEqual([
+      'Content-Type',
+      'Authorization',
+      'x-frontegg-framework',
+      'x-frontegg-sdk',
+      'frontegg-source',
+      'frontegg-requested-application-id',
+      'X-Custom',
+    ]);
+    expect(res.headers['Access-Control-Allow-Credentials']).toBe('false');
+    expect(res.removeHeader).toHaveBeenCalledWith('Access-Control-Allow-Origin');
+  });
+
+  it('skips cors headers for requests to a foreign host', async () => {
+    const req = createReq('/api/frontegg/user', { host: 'other.com', origin: 'https://other.com' });
+
+    const { res } = await run(FronteggApiMiddleware.withOptions({ cors: {} }), req);
+
+    expect(res.setHeader).not.toHaveBeenCalled();
+    expect(res.removeHeader).not.toHaveBeenCalled();
+  });
+
+  it('skips cors handling when no cors options are given', async () => {
+    const req = createReq('/api/frontegg/user', { host: 'app.example.com', origin: 'https://app.example.com' });
+
+    const { res } = await run(FronteggApiMiddleware.withOptions({}), req);
+
+    expect(res.setHeader).not.toHaveBeenCalled();
   });
 });
