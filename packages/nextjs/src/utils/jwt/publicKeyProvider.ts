@@ -4,8 +4,12 @@ import api from '../../api';
 import config from '../../config';
 import fronteggLogger from '../fronteggLogger';
 
-export type PublicKey = KeyLike | Uint8Array;
+export interface PublicKey {
+  id?: string;
+  key: KeyLike | Uint8Array;
+}
 
+const KEYS_LIFETIME_MS = 5 * 60 * 1000;
 const REFRESH_COOLDOWN_MS = 30 * 1000;
 const INITIAL_FAILURE_DELAY_MS = 1000;
 const MAX_FAILURE_DELAY_MS = 30 * 1000;
@@ -15,38 +19,49 @@ const logger = fronteggLogger.child({ tag: 'PublicKeyProvider' });
 /** Edge runtimes may never resolve a fetch that was started by another request. */
 const canShareFetchBetweenRequests = () => !('EdgeRuntime' in globalThis) && !('WebSocketPair' in globalThis);
 
+const importPublicKey = async (jwk: JWK): Promise<PublicKey> => ({ id: jwk.kid, key: await importJWK(jwk, jwk.alg) });
+
 class PublicKeyProvider {
-  private publicKey: PublicKey | undefined;
+  private publicKeys: PublicKey[] | undefined;
   private isConfiguredKey = false;
+  private expiresAt = 0;
   private nextFetchAt = 0;
   private consecutiveFailures = 0;
-  private pendingFetch: Promise<PublicKey> | undefined;
+  private pendingFetch: Promise<PublicKey[]> | undefined;
   private startedFetches = 0;
   private storedFetch = 0;
 
-  async get(): Promise<PublicKey> {
-    if (this.publicKey !== undefined) {
-      return this.publicKey;
+  /** One request reloads expired keys while the others keep using them. */
+  async get(): Promise<PublicKey[]> {
+    if (this.publicKeys !== undefined && !this.shouldReload()) {
+      return this.publicKeys;
     }
 
     const configuredKey = this.readConfiguredKey();
     if (configuredKey) {
-      this.publicKey = await importJWK(configuredKey, configuredKey.alg);
+      this.publicKeys = [await importPublicKey(configuredKey)];
       this.isConfiguredKey = true;
-      return this.publicKey;
+      return this.publicKeys;
     }
 
     return await this.fetchOnce({ useCache: true });
   }
 
-  /** Returns the last good key when a new one cannot be fetched or is not due yet. */
-  async refresh(rejectedKey: PublicKey): Promise<PublicKey> {
-    const currentKey = this.publicKey ?? rejectedKey;
-    if (this.isConfiguredKey || currentKey !== rejectedKey || !this.canFetch()) {
-      return currentKey;
+  /** Returns the last good keys when new ones cannot be fetched or are not due yet. */
+  async refresh(rejectedKeys: PublicKey[]): Promise<PublicKey[]> {
+    const currentKeys = this.publicKeys ?? rejectedKeys;
+    if (this.isConfiguredKey || currentKeys !== rejectedKeys || !this.canFetch()) {
+      return currentKeys;
     }
 
     return await this.fetchOnce({ useCache: false });
+  }
+
+  private shouldReload(): boolean {
+    const isReloading = this.pendingFetch !== undefined && canShareFetchBetweenRequests();
+    const isExpired = !this.isConfiguredKey && Date.now() >= this.expiresAt;
+
+    return isExpired && !isReloading && Date.now() >= this.nextFetchAt;
   }
 
   private readConfiguredKey(): JWK | undefined {
@@ -61,9 +76,9 @@ class PublicKeyProvider {
     return this.pendingFetch !== undefined || Date.now() >= this.nextFetchAt;
   }
 
-  private async fetchOnce({ useCache }: { useCache: boolean }): Promise<PublicKey> {
+  private async fetchOnce({ useCache }: { useCache: boolean }): Promise<PublicKey[]> {
     if (!this.canFetch()) {
-      throw new Error('Public key is unavailable, waiting before the next fetch');
+      throw new Error('Public keys are unavailable, waiting before the next fetch');
     }
 
     if (this.pendingFetch && canShareFetchBetweenRequests()) {
@@ -79,29 +94,30 @@ class PublicKeyProvider {
     return await currentFetch;
   }
 
-  private async fetchAndStore(useCache: boolean): Promise<PublicKey> {
-    logger.info('Going to load public key from frontegg jwks');
+  private async fetchAndStore(useCache: boolean): Promise<PublicKey[]> {
+    logger.info('Going to load public keys from frontegg jwks');
     const fetchNumber = ++this.startedFetches;
     try {
-      const jwk = await api.loadPublicKey({ useCache });
-      const publicKey = await importJWK(jwk, jwk.alg);
-      if (this.publicKey !== undefined && this.isOutdatedFetch(fetchNumber)) {
-        return this.publicKey;
+      const jwks = await api.loadPublicKeys({ useCache });
+      const publicKeys = await Promise.all(jwks.map(importPublicKey));
+      if (this.publicKeys !== undefined && this.isOutdatedFetch(fetchNumber)) {
+        return this.publicKeys;
       }
 
-      this.publicKey = publicKey;
+      this.publicKeys = publicKeys;
+      this.expiresAt = Date.now() + KEYS_LIFETIME_MS;
       this.storedFetch = fetchNumber;
       this.consecutiveFailures = 0;
       this.nextFetchAt = useCache ? 0 : Date.now() + REFRESH_COOLDOWN_MS;
-      return publicKey;
+      return publicKeys;
     } catch (e) {
-      logger.error('Failed to load public key', e);
+      logger.error('Failed to load public keys', e);
       if (!this.isOutdatedFetch(fetchNumber)) {
         this.nextFetchAt = Date.now() + this.getFailureDelay();
         this.consecutiveFailures++;
       }
-      if (this.publicKey !== undefined) {
-        return this.publicKey;
+      if (this.publicKeys !== undefined) {
+        return this.publicKeys;
       }
       throw e;
     }

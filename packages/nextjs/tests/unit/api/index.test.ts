@@ -31,7 +31,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('loadPublicKey', () => {
+describe('loadPublicKeys', () => {
   let validJwk: JWK;
   const createJwk = (kid: string): JWK => ({ ...validJwk, kid });
 
@@ -40,23 +40,30 @@ describe('loadPublicKey', () => {
     validJwk = { ...(await exportJWK(publicKey)), alg: 'RS256' };
   });
 
-  it('fetches the jwks with a 5 minute cache lifetime and returns the first key', async () => {
+  it('fetches the jwks with a 5 minute cache lifetime and returns every key', async () => {
     const keys = [createJwk('first'), createJwk('second')];
     fetchMock.mockResolvedValue(jsonResponse({ keys }));
 
-    const key = await api.loadPublicKey();
+    const publicKeys = await api.loadPublicKeys();
 
     expect(fetchMock).toHaveBeenCalledWith(`${BASE}/.well-known/jwks.json`, {
       next: { revalidate: 300 },
       signal: expect.any(AbortSignal),
     });
-    expect(key).toEqual(createJwk('first'));
+    expect(publicKeys).toEqual(keys);
+  });
+
+  it('ignores keys that cannot verify RS256 signatures', async () => {
+    const keys = [{ kty: 'AKP', alg: 'ML-DSA-65' }, { kty: 'RSA', use: 'enc' }, createJwk('signing')];
+    fetchMock.mockResolvedValue(jsonResponse({ keys }));
+
+    expect(await api.loadPublicKeys()).toEqual([createJwk('signing')]);
   });
 
   it('bypasses the cache when useCache is false', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ keys: [createJwk('first')] }));
 
-    await api.loadPublicKey({ useCache: false });
+    await api.loadPublicKeys({ useCache: false });
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(lastCall()[1]).toMatchObject({ cache: 'no-store' });
@@ -71,14 +78,14 @@ describe('loadPublicKey', () => {
     it('uses a cached key that is within the cache lifetime', async () => {
       fetchMock.mockResolvedValue(jwksResponse('cached', 290));
 
-      expect(await api.loadPublicKey()).toEqual(createJwk('cached'));
+      expect(await api.loadPublicKeys()).toEqual([createJwk('cached')]);
       expect(fetchMock).toHaveBeenCalledTimes(1);
     });
 
     it('loads a new key when the cached one has expired', async () => {
       fetchMock.mockResolvedValueOnce(jwksResponse('expired', 310)).mockResolvedValueOnce(jwksResponse('new', 0));
 
-      expect(await api.loadPublicKey()).toEqual(createJwk('new'));
+      expect(await api.loadPublicKeys()).toEqual([createJwk('new')]);
       expect(lastCall()[1]).toMatchObject({ cache: 'no-store' });
     });
 
@@ -89,20 +96,20 @@ describe('loadPublicKey', () => {
     ])('uses the expired key when $name', async ({ respond }) => {
       fetchMock.mockResolvedValueOnce(jwksResponse('expired', 310)).mockImplementationOnce(respond);
 
-      expect(await api.loadPublicKey()).toEqual(createJwk('expired'));
+      expect(await api.loadPublicKeys()).toEqual([createJwk('expired')]);
     });
   });
 
   it('rejects when the jwks request fails at the network level', async () => {
     fetchMock.mockRejectedValue(new Error('network down'));
 
-    await expect(api.loadPublicKey()).rejects.toThrow('network down');
+    await expect(api.loadPublicKeys()).rejects.toThrow('network down');
   });
 
   it('rejects when the jwks request returns an error status', async () => {
     fetchMock.mockResolvedValue(new Response('{}', { status: 429 }));
 
-    await expect(api.loadPublicKey()).rejects.toThrow('status 429');
+    await expect(api.loadPublicKeys()).rejects.toThrow('status 429');
   });
 });
 

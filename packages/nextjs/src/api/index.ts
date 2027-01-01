@@ -1,4 +1,4 @@
-import { importJWK } from 'jose';
+import { importJWK, type JWK } from 'jose';
 import config from '../config';
 import { buildRequestHeaders, Get, parseHttpResponse, Post } from './utils';
 import {
@@ -18,41 +18,44 @@ import { buildHostedLoginRedirectUri } from '../utils/routing';
 const LOAD_PUBLIC_KEY_TIMEOUT_MS = 10 * 1000;
 const PUBLIC_KEY_CACHE_LIFETIME_SECONDS = 5 * 60;
 
-const fetchPublicKey = async (cacheOptions: RequestInit) => {
+const fetchPublicKeys = async (cacheOptions: RequestInit) => {
   const response = await fetch(`${config.baseUrl}${CommonUrls.WellKnown.jwks}`, {
     ...cacheOptions,
     signal: AbortSignal.timeout(LOAD_PUBLIC_KEY_TIMEOUT_MS),
   });
   if (!response.ok) {
-    throw new Error(`Failed to load public key, status ${response.status}`);
+    throw new Error(`Failed to load public keys, status ${response.status}`);
   }
   const data = await response.json();
-  const publicKey = data.keys[0];
-  // Throws when the key is missing or unusable
-  await importJWK(publicKey, publicKey?.alg);
-  return { publicKey, servedAt: Date.parse(response.headers.get('date') ?? '') };
+  const publicKeys: JWK[] = data.keys.filter(({ kty, use }: JWK) => kty === 'RSA' && use !== 'enc');
+  if (publicKeys.length === 0) {
+    throw new Error('Public keys are missing from the response');
+  }
+  // Throws when a key is unusable
+  await Promise.all(publicKeys.map((publicKey) => importJWK(publicKey, publicKey.alg)));
+  return { publicKeys, servedAt: Date.parse(response.headers.get('date') ?? '') };
 };
 
 /**
- * Send HTTP GET to frontegg domain public route to download the JWT public key
+ * Send HTTP GET to frontegg domain public route to download the JWT public keys
  */
-const loadPublicKey = async ({ useCache }: { useCache: boolean } = { useCache: true }): Promise<any> => {
+const loadPublicKeys = async ({ useCache }: { useCache: boolean } = { useCache: true }): Promise<JWK[]> => {
   if (!useCache) {
-    const { publicKey } = await fetchPublicKey({ cache: 'no-store' });
-    return publicKey;
+    const { publicKeys } = await fetchPublicKeys({ cache: 'no-store' });
+    return publicKeys;
   }
 
-  const cached = await fetchPublicKey({ next: { revalidate: PUBLIC_KEY_CACHE_LIFETIME_SECONDS } });
+  const cached = await fetchPublicKeys({ next: { revalidate: PUBLIC_KEY_CACHE_LIFETIME_SECONDS } });
   // Next.js returns an expired cache entry once while it revalidates
   const isExpired = Date.now() - cached.servedAt > PUBLIC_KEY_CACHE_LIFETIME_SECONDS * 1000;
   if (!isExpired) {
-    return cached.publicKey;
+    return cached.publicKeys;
   }
 
   try {
-    return await loadPublicKey({ useCache: false });
+    return await loadPublicKeys({ useCache: false });
   } catch (e) {
-    return cached.publicKey;
+    return cached.publicKeys;
   }
 };
 
@@ -184,7 +187,7 @@ export const getPublicSettings = async (
 };
 
 export default {
-  loadPublicKey,
+  loadPublicKeys,
   refreshTokenEmbedded,
   refreshTokenHostedLogin,
   getMe,
