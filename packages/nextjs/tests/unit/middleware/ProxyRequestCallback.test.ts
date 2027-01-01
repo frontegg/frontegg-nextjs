@@ -12,6 +12,8 @@ const CONFIG_BASE = vi.hoisted(() => ({
   sharedSecret: undefined as string | undefined,
 }));
 
+const logger = vi.hoisted(() => ({ info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() }));
+vi.mock('../../../src/utils/fronteggLogger', () => ({ default: { child: () => logger } }));
 vi.mock('../../../src/config', () => ({ default: { ...CONFIG_BASE } }));
 vi.mock('../../../src/utils/cookies', () => ({ default: { parseCookieHeader: vi.fn() } }));
 
@@ -52,6 +54,15 @@ beforeEach(() => {
 });
 
 describe('ProxyRequestCallback cookies', () => {
+  it('logs forwarded cookie names without their values', () => {
+    mockedParseCookies.mockReturnValue({ fe_refresh_abc: 'fake-secret' });
+
+    invoke(createProxyReq(), createReq());
+
+    expect(logger.debug).toHaveBeenCalledWith('PROXY_ADDING_COOKIE fe_refresh_abc');
+    expect(JSON.stringify(logger.debug.mock.calls)).not.toContain('fake-secret');
+  });
+
   it('forwards only fe_ cookies that are not the session cookie', () => {
     mockedParseCookies.mockReturnValue({
       fe_refresh_abc: 'refresh',

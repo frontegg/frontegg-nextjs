@@ -1,5 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
 
+const logger = vi.hoisted(() => ({ info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() }));
+vi.mock('../../../../src/utils/fronteggLogger', () => ({ default: { child: () => logger } }));
+
 vi.mock('../../../../src/config', () => ({
   default: {
     cookieName: 'fe_session',
@@ -229,6 +232,13 @@ describe('CookieManager.removeCookies', () => {
 });
 
 describe('CookieManager.modifySetCookie', () => {
+  it('logs cookie names without their values', () => {
+    CookieManager.modifySetCookie(['fe_refresh_abc=fake-secret; Path=/'], true);
+
+    expect(logger.debug).toHaveBeenCalledWith('modifying cookie fe_refresh_abc, isSecured: true');
+    expect(JSON.stringify(logger.debug.mock.calls)).not.toContain('fake-secret');
+  });
+
   it('returns undefined when input is undefined', () => {
     expect(CookieManager.modifySetCookie(undefined, true)).toBeUndefined();
   });
