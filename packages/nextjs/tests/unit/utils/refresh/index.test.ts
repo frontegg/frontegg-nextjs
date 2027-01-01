@@ -28,8 +28,6 @@ vi.mock('../../../../src/utils/refreshAccessTokenIfNeeded/helpers', () => ({
   getForwardedSession: vi.fn(),
 }));
 
-vi.mock('../../../../src/utils/jwt', () => ({ default: { hasPublicKey: vi.fn(async () => true) } }));
-
 vi.mock('../../../../src/utils/createSession', () => ({
   default: vi.fn(),
 }));
@@ -48,7 +46,6 @@ import config from '../../../../src/config';
 import CookieManager from '../../../../src/utils/cookies';
 import * as helpers from '../../../../src/utils/refreshAccessTokenIfNeeded/helpers';
 import createSession from '../../../../src/utils/createSession';
-import JwtManager from '../../../../src/utils/jwt';
 import { createSessionFromAccessToken } from '../../../../src/utils/sessionTokens';
 import {
   FRONTEGG_FORWARD_IP_HEADER,
@@ -281,14 +278,6 @@ describe('refreshAccessTokenIfNeeded — refresh response handling', () => {
     expect(result).toBeNull();
     expect((res as any).setHeader).not.toHaveBeenCalled();
     expect(mockedHelpers.saveForwardedSession).not.toHaveBeenCalled();
-  });
-
-  it('does not use the refresh token while the public key is unavailable', async () => {
-    vi.mocked(JwtManager.hasPublicKey).mockResolvedValueOnce(false);
-
-    expect(await refreshAccessTokenIfNeeded(mockNextPageContext())).toBeNull();
-    expect(mockedHelpers.refreshAccessTokenEmbedded).not.toHaveBeenCalled();
-    expect(mockedCookieManager.removeCookies).not.toHaveBeenCalled();
   });
 
   it('sets the new refresh cookie when the refreshed token cannot be verified', async () => {

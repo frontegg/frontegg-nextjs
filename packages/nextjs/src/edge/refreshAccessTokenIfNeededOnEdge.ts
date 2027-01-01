@@ -20,7 +20,7 @@ export async function refreshAccessTokenIfNeededOnEdge(
   }
 
   if (!(await JwtManager.hasPublicKey())) {
-    logger.warn('Cannot verify a refreshed token without the public key, keeping the session cookies');
+    logger.info('Cannot verify a refreshed token without the public key, keeping the session cookies');
     return undefined;
   }
 

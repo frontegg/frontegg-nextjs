@@ -26,7 +26,11 @@ const fetchPublicKey = async (cacheOptions: RequestInit) => {
     throw new Error(`Failed to load public key, status ${response.status}`);
   }
   const data = await response.json();
-  return { publicKey: data.keys[0], servedAt: Date.parse(response.headers.get('date') ?? '') };
+  const publicKey = data.keys[0];
+  if (!publicKey) {
+    throw new Error('Public key is missing from the response');
+  }
+  return { publicKey, servedAt: Date.parse(response.headers.get('date') ?? '') };
 };
 
 /**

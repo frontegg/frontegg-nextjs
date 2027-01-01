@@ -21,6 +21,8 @@ class PublicKeyProvider {
   private nextFetchAt = 0;
   private consecutiveFailures = 0;
   private pendingFetch: Promise<PublicKey> | undefined;
+  private startedFetches = 0;
+  private storedFetch = 0;
 
   async get(): Promise<PublicKey> {
     if (this.publicKey !== undefined) {
@@ -47,7 +49,6 @@ class PublicKeyProvider {
     try {
       return await this.fetchOnce({ useCache: false });
     } catch (e) {
-      logger.warn('Failed to refresh public key, keeping the last good key', e);
       return currentKey;
     }
   }
@@ -73,27 +74,43 @@ class PublicKeyProvider {
       return await this.pendingFetch;
     }
 
-    this.pendingFetch = this.fetchAndStore(useCache).finally(() => {
-      this.pendingFetch = undefined;
+    const currentFetch = this.fetchAndStore(useCache).finally(() => {
+      if (this.pendingFetch === currentFetch) {
+        this.pendingFetch = undefined;
+      }
     });
-    return await this.pendingFetch;
+    this.pendingFetch = currentFetch;
+    return await currentFetch;
   }
 
   private async fetchAndStore(useCache: boolean): Promise<PublicKey> {
     logger.info('Going to load public key from frontegg jwks');
+    const fetchNumber = ++this.startedFetches;
     try {
       const jwk = await api.loadPublicKey({ useCache });
       const publicKey = await importJWK(jwk, jwk.alg);
+      if (this.publicKey !== undefined && this.isOutdatedFetch(fetchNumber)) {
+        return this.publicKey;
+      }
 
       this.publicKey = publicKey;
+      this.storedFetch = fetchNumber;
       this.consecutiveFailures = 0;
       this.nextFetchAt = useCache ? 0 : Date.now() + REFRESH_COOLDOWN_MS;
       return publicKey;
     } catch (e) {
-      this.nextFetchAt = Date.now() + this.getFailureDelay();
-      this.consecutiveFailures++;
+      logger.error('Failed to load public key', e);
+      if (!this.isOutdatedFetch(fetchNumber)) {
+        this.nextFetchAt = Date.now() + this.getFailureDelay();
+        this.consecutiveFailures++;
+      }
       throw e;
     }
+  }
+
+  /** On edge runtimes, a slow fetch can end after a newer one was already stored. */
+  private isOutdatedFetch(fetchNumber: number): boolean {
+    return fetchNumber < this.storedFetch;
   }
 
   private getFailureDelay(): number {

@@ -17,6 +17,8 @@ vi.mock('../../../../src/utils/sessionTokens', () => ({
   createSessionFromAccessToken: vi.fn(),
 }));
 
+vi.mock('../../../../src/utils/jwt', () => ({ default: { hasPublicKey: vi.fn() } }));
+
 import {
   hasRefreshTokenCookie,
   refreshAccessTokenEmbedded,
@@ -33,14 +35,17 @@ import api from '../../../../src/api';
 import { getTokensFromCookie } from '../../../../src/utils/sessionTokens';
 import config from '../../../../src/config';
 import CookieManager from '../../../../src/utils/cookies';
+import JwtManager from '../../../../src/utils/jwt';
 import { FRONTEGG_FORWARDED_SESSION_KEY } from '../../../../src/utils/common/constants';
 
 const mockedApi = vi.mocked(api);
 const mockedGetTokens = vi.mocked(getTokensFromCookie);
+const mockedHasPublicKey = vi.mocked(JwtManager.hasPublicKey);
 
 beforeEach(() => {
   // restore baseline config between tests
   Object.assign(config, FRONTEGG_CONFIG_BASE, { appId: undefined, authRoutes: undefined });
+  mockedHasPublicKey.mockReset().mockResolvedValue(true);
 });
 
 afterEach(() => {
@@ -148,6 +153,33 @@ describe('refreshAccessTokenHostedLogin', () => {
     vi.spyOn(CookieManager, 'getSessionCookieFromRequest').mockReturnValueOnce('seal');
     const result = await refreshAccessTokenHostedLogin({ headers: {} } as any);
     expect(result).toBeNull();
+  });
+});
+
+describe('public key check before a refresh', () => {
+  const embeddedRequest = (cookies: Record<string, string>) => ({ headers: {}, cookies }) as any;
+  const refreshCookies = () => ({ [CookieManager.refreshTokenKey]: 'refresh-token' });
+
+  it('does not load the public key without a refresh token', async () => {
+    vi.spyOn(CookieManager, 'getSessionCookieFromRequest').mockReturnValue(undefined);
+    mockedGetTokens.mockResolvedValue(undefined);
+
+    expect(await refreshAccessTokenEmbedded(embeddedRequest({}))).toBeNull();
+    expect(await refreshAccessTokenHostedLogin(embeddedRequest({}))).toBeNull();
+    expect(mockedHasPublicKey).not.toHaveBeenCalled();
+  });
+
+  it('does not use the refresh token while the public key is unavailable', async () => {
+    mockedHasPublicKey.mockResolvedValue(false);
+    vi.spyOn(CookieManager, 'getSessionCookieFromRequest').mockReturnValue('seal');
+    mockedGetTokens.mockResolvedValue({ accessToken: 'access-token', refreshToken: 'refresh-token' } as any);
+    mockedApi.refreshTokenEmbedded.mockClear();
+    mockedApi.refreshTokenHostedLogin.mockClear();
+
+    expect(await refreshAccessTokenEmbedded(embeddedRequest(refreshCookies()))).toBeNull();
+    expect(await refreshAccessTokenHostedLogin(embeddedRequest({}))).toBeNull();
+    expect(mockedApi.refreshTokenEmbedded).not.toHaveBeenCalled();
+    expect(mockedApi.refreshTokenHostedLogin).not.toHaveBeenCalled();
   });
 });
 

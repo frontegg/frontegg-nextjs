@@ -6,9 +6,11 @@ const ALG = 'RS256';
 
 const mockConfig = vi.hoisted(() => ({ jwtPublicKeyJson: undefined as string | undefined }));
 const mockApi = vi.hoisted(() => ({ loadPublicKey: vi.fn() }));
+const mockLogger = vi.hoisted(() => ({ info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() }));
 
 vi.mock('../../../../src/config', () => ({ default: mockConfig }));
 vi.mock('../../../../src/api', () => ({ default: mockApi }));
+vi.mock('../../../../src/utils/fronteggLogger', () => ({ default: { child: () => mockLogger } }));
 
 type JwtModule = typeof import('../../../../src/utils/jwt');
 
@@ -262,6 +264,40 @@ describe('JwtManager.verify public key refresh', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('ignores a slow edge fetch that ends after a newer key was stored', async () => {
+    vi.stubGlobal('EdgeRuntime', 'edge-runtime');
+    mockConfig.jwtPublicKeyJson = '{not json';
+    let finishSlowFetch: (jwk: JWK) => void = () => undefined;
+    mockApi.loadPublicKey
+      .mockReturnValueOnce(new Promise((resolve) => (finishSlowFetch = resolve)))
+      .mockResolvedValue(otherPublicJwk);
+    const JwtManager = await loadJwtManager();
+    const newToken = await signToken(otherSigningKey);
+
+    try {
+      const slowRequest = JwtManager.hasPublicKey();
+      await JwtManager.verify(newToken);
+      finishSlowFetch(publicJwk);
+      await slowRequest;
+
+      await expect(JwtManager.verify(newToken)).resolves.toBeDefined();
+      expect(mockApi.loadPublicKey).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('logs a failed load once while waiting for the next fetch', async () => {
+    mockConfig.jwtPublicKeyJson = '{not json';
+    mockApi.loadPublicKey.mockRejectedValue(new Error('status 500'));
+    const JwtManager = await loadJwtManager();
+
+    await JwtManager.hasPublicKey();
+    await JwtManager.hasPublicKey();
+    await JwtManager.hasPublicKey();
+    expect(mockLogger.error).toHaveBeenCalledTimes(1);
   });
 
   it.each([

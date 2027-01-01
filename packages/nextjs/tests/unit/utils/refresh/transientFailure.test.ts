@@ -2,7 +2,6 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { FRONTEGG_CONFIG_BASE, mockNextPageContext } from './fixtures';
 
 vi.mock('../../../../src/config', () => ({ default: { ...FRONTEGG_CONFIG_BASE } }));
-vi.mock('../../../../src/utils/jwt', () => ({ default: { hasPublicKey: vi.fn(async () => true) } }));
 vi.mock('../../../../src/utils/cookies', () => ({
   default: { removeCookies: vi.fn(), getSessionCookieFromRequest: vi.fn(), modifySetCookie: vi.fn(), create: vi.fn() },
 }));

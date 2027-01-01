@@ -73,8 +73,11 @@ describe('loadPublicKey', () => {
       expect(lastCall()[1]).toMatchObject({ cache: 'no-store' });
     });
 
-    it('uses the expired key when a new one cannot be loaded', async () => {
-      fetchMock.mockResolvedValueOnce(jwksResponse('expired', 310)).mockRejectedValueOnce(new Error('network down'));
+    it.each([
+      { name: 'the request fails', respond: () => Promise.reject(new Error('network down')) },
+      { name: 'the response has no keys', respond: async () => jsonResponse({ keys: [] }) },
+    ])('uses the expired key when $name', async ({ respond }) => {
+      fetchMock.mockResolvedValueOnce(jwksResponse('expired', 310)).mockImplementationOnce(respond);
 
       expect(await api.loadPublicKey()).toEqual({ kid: 'expired' });
     });
