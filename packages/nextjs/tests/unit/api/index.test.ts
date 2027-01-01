@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
+import { exportJWK, generateKeyPair, type JWK } from 'jose';
 
 vi.mock('../../../src/config', () => ({
   default: {
@@ -31,8 +32,16 @@ afterEach(() => {
 });
 
 describe('loadPublicKey', () => {
+  let validJwk: JWK;
+  const createJwk = (kid: string): JWK => ({ ...validJwk, kid });
+
+  beforeAll(async () => {
+    const { publicKey } = await generateKeyPair('RS256');
+    validJwk = { ...(await exportJWK(publicKey)), alg: 'RS256' };
+  });
+
   it('fetches the jwks with a 5 minute cache lifetime and returns the first key', async () => {
-    const keys = [{ kid: 'first' }, { kid: 'second' }];
+    const keys = [createJwk('first'), createJwk('second')];
     fetchMock.mockResolvedValue(jsonResponse({ keys }));
 
     const key = await api.loadPublicKey();
@@ -41,11 +50,11 @@ describe('loadPublicKey', () => {
       next: { revalidate: 300 },
       signal: expect.any(AbortSignal),
     });
-    expect(key).toEqual({ kid: 'first' });
+    expect(key).toEqual(createJwk('first'));
   });
 
   it('bypasses the cache when useCache is false', async () => {
-    fetchMock.mockResolvedValue(jsonResponse({ keys: [{ kid: 'first' }] }));
+    fetchMock.mockResolvedValue(jsonResponse({ keys: [createJwk('first')] }));
 
     await api.loadPublicKey({ useCache: false });
 
@@ -56,30 +65,31 @@ describe('loadPublicKey', () => {
   describe('when the cached response has a date', () => {
     const jwksResponse = (kid: string, ageSeconds: number) => {
       const date = new Date(Date.now() - ageSeconds * 1000).toUTCString();
-      return new Response(JSON.stringify({ keys: [{ kid }] }), { headers: { date } });
+      return new Response(JSON.stringify({ keys: [createJwk(kid)] }), { headers: { date } });
     };
 
     it('uses a cached key that is within the cache lifetime', async () => {
       fetchMock.mockResolvedValue(jwksResponse('cached', 290));
 
-      expect(await api.loadPublicKey()).toEqual({ kid: 'cached' });
+      expect(await api.loadPublicKey()).toEqual(createJwk('cached'));
       expect(fetchMock).toHaveBeenCalledTimes(1);
     });
 
     it('loads a new key when the cached one has expired', async () => {
       fetchMock.mockResolvedValueOnce(jwksResponse('expired', 310)).mockResolvedValueOnce(jwksResponse('new', 0));
 
-      expect(await api.loadPublicKey()).toEqual({ kid: 'new' });
+      expect(await api.loadPublicKey()).toEqual(createJwk('new'));
       expect(lastCall()[1]).toMatchObject({ cache: 'no-store' });
     });
 
     it.each([
       { name: 'the request fails', respond: () => Promise.reject(new Error('network down')) },
       { name: 'the response has no keys', respond: async () => jsonResponse({ keys: [] }) },
+      { name: 'the new key is unusable', respond: async () => jsonResponse({ keys: [{ kty: 'RSA', alg: 'RS256' }] }) },
     ])('uses the expired key when $name', async ({ respond }) => {
       fetchMock.mockResolvedValueOnce(jwksResponse('expired', 310)).mockImplementationOnce(respond);
 
-      expect(await api.loadPublicKey()).toEqual({ kid: 'expired' });
+      expect(await api.loadPublicKey()).toEqual(createJwk('expired'));
     });
   });
 

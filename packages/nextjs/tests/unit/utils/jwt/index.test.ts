@@ -289,6 +289,27 @@ describe('JwtManager.verify public key refresh', () => {
     }
   });
 
+  it('uses the key stored by another edge request when its own refresh fails later', async () => {
+    vi.stubGlobal('EdgeRuntime', 'edge-runtime');
+    const JwtManager = await loadManagerWithCachedKey();
+    let failSlowFetch: (error: Error) => void = () => undefined;
+    mockApi.loadPublicKey
+      .mockReturnValueOnce(new Promise((_resolve, reject) => (failSlowFetch = reject)))
+      .mockResolvedValue(otherPublicJwk);
+    const newToken = await signToken(otherSigningKey);
+
+    try {
+      const slowRequest = JwtManager.verify(newToken);
+      await vi.waitFor(() => expect(mockApi.loadPublicKey).toHaveBeenCalledTimes(2));
+      await JwtManager.verify(newToken);
+      failSlowFetch(new Error('timeout'));
+
+      await expect(slowRequest).resolves.toMatchObject({ payload: { sub: 'user-1' } });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('logs a failed load once while waiting for the next fetch', async () => {
     mockConfig.jwtPublicKeyJson = '{not json';
     mockApi.loadPublicKey.mockRejectedValue(new Error('status 500'));

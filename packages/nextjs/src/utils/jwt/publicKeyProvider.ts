@@ -49,7 +49,7 @@ class PublicKeyProvider {
     try {
       return await this.fetchOnce({ useCache: false });
     } catch (e) {
-      return currentKey;
+      return this.publicKey ?? currentKey;
     }
   }
 

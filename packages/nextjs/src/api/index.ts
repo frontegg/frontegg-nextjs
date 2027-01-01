@@ -1,3 +1,4 @@
+import { importJWK } from 'jose';
 import config from '../config';
 import { buildRequestHeaders, Get, parseHttpResponse, Post } from './utils';
 import {
@@ -27,9 +28,8 @@ const fetchPublicKey = async (cacheOptions: RequestInit) => {
   }
   const data = await response.json();
   const publicKey = data.keys[0];
-  if (!publicKey) {
-    throw new Error('Public key is missing from the response');
-  }
+  // Throws when the key is missing or unusable
+  await importJWK(publicKey, publicKey?.alg);
   return { publicKey, servedAt: Date.parse(response.headers.get('date') ?? '') };
 };
 
