@@ -304,6 +304,17 @@ describe('JwtManager.verify public key refresh', () => {
     }
   });
 
+  it('reports whether a public key is available', async () => {
+    mockConfig.jwtPublicKeyJson = '{not json';
+    mockApi.loadPublicKey.mockRejectedValueOnce(new Error('fetch failed'));
+    mockApi.loadPublicKey.mockResolvedValue(publicJwk);
+    const jwtManager = await loadJwtManager();
+
+    expect(await jwtManager.hasPublicKey()).toBe(false);
+    advanceTime(1000);
+    expect(await jwtManager.hasPublicKey()).toBe(true);
+  });
+
   it('never refreshes a key provided by FRONTEGG_JWT_PUBLIC_KEY', async () => {
     mockConfig.jwtPublicKeyJson = JSON.stringify(publicJwk);
     const JwtManager = await loadJwtManager();

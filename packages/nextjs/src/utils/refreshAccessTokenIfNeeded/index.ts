@@ -16,6 +16,7 @@ import {
 import fronteggLogger from '../fronteggLogger';
 import { isRefreshRejected } from '../common/refreshResponse';
 import encryption from '../encryption';
+import JwtManager from '../jwt';
 import createSession from '../createSession';
 import {
   FRONTEGG_HEADERS_VERIFIER_HEADER,
@@ -96,6 +97,11 @@ export default async function refreshAccessTokenIfNeeded(ctx: NextPageContext): 
       nextJsRequest.headers[FRONTEGG_VENDOR_ID_HEADER] = config.clientId;
     }
 
+    if (!(await JwtManager.hasPublicKey())) {
+      logger.warn('Cannot verify a refreshed token without the public key, keeping the session cookies');
+      return null;
+    }
+
     let response: Response | null;
     if (config.isHostedLogin) {
       response = await refreshAccessTokenHostedLogin(nextJsRequest);
@@ -129,6 +135,9 @@ export default async function refreshAccessTokenIfNeeded(ctx: NextPageContext): 
       [];
 
     const newSetCookie = CookieManager.modifySetCookie(cookieHeader, isSecured) ?? [];
+    if (newSetCookie.length > 0) {
+      nextJsResponse.setHeader('set-cookie', newSetCookie);
+    }
     const [session, decodedJwt, refreshToken] = await createSessionFromAccessToken(data);
 
     if (!session) {

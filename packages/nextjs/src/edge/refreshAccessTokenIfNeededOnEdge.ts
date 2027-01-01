@@ -19,6 +19,11 @@ export async function refreshAccessTokenIfNeededOnEdge(
     return undefined;
   }
 
+  if (!(await JwtManager.hasPublicKey())) {
+    logger.warn('Cannot verify a refreshed token without the public key, keeping the session cookies');
+    return undefined;
+  }
+
   logger.info('going to refresh token');
 
   const reqHeaders = req.headers as any as Map<string, string>;
@@ -74,7 +79,13 @@ export async function refreshAccessTokenIfNeededOnEdge(
     [];
 
   const newSetCookie = CookieManager.modifySetCookie(cookieHeader, isSecured) ?? [];
-  const [session, decodedJwt, refreshToken] = await createSessionFromAccessTokenOnEdge(data);
+  let refreshedSession: [string, any, string] | [] = [];
+  try {
+    refreshedSession = await createSessionFromAccessTokenOnEdge(data);
+  } catch (e) {
+    logger.error('Failed to create session from the refreshed token, keeping the new refresh cookie', e);
+  }
+  const [session, decodedJwt, refreshToken] = refreshedSession;
 
   if (!session) {
     return {

@@ -19,13 +19,16 @@ const mocks = vi.hoisted(() => ({
     create: vi.fn(),
   },
   jwtVerify: vi.fn(),
+  hasPublicKey: vi.fn(),
   sealTokens: vi.fn(),
 }));
 
 vi.mock('../../../src/config', () => ({ default: mocks.config }));
 vi.mock('../../../src/api', () => ({ default: mocks.api }));
 vi.mock('../../../src/utils/cookies', () => ({ default: mocks.cookieManager }));
-vi.mock('../../../src/utils/jwt', () => ({ default: { verify: mocks.jwtVerify } }));
+vi.mock('../../../src/utils/jwt', () => ({
+  default: { verify: mocks.jwtVerify, hasPublicKey: mocks.hasPublicKey },
+}));
 vi.mock('../../../src/utils/encryption-edge', () => ({ default: { sealTokens: mocks.sealTokens } }));
 
 import {
@@ -57,6 +60,7 @@ beforeEach(() => {
   mocks.cookieManager.modifySetCookie.mockImplementation((cookies: string[]) => [...cookies]);
   mocks.cookieManager.getRefreshCookieFromRequestEdge.mockReturnValue('old-refresh');
   mocks.jwtVerify.mockResolvedValue({ payload: { sub: 'user-1', exp: FUTURE_EXP } });
+  mocks.hasPublicKey.mockResolvedValue(true);
   mocks.sealTokens.mockResolvedValue('sealed-session');
 });
 
@@ -186,6 +190,23 @@ describe('refreshAccessTokenIfNeededOnEdge', () => {
 
     expect(result).toBeUndefined();
     expect(mocks.cookieManager.getRequestCookiesHeaderToRemove).not.toHaveBeenCalled();
+  });
+
+  it('does not use the refresh token while the public key is unavailable', async () => {
+    mocks.hasPublicKey.mockResolvedValue(false);
+
+    expect(await refreshAccessTokenIfNeededOnEdge(buildRequest())).toBeUndefined();
+    expect(mocks.api.refreshTokenEmbedded).not.toHaveBeenCalled();
+    expect(mocks.cookieManager.getRequestCookiesHeaderToRemove).not.toHaveBeenCalled();
+  });
+
+  it('returns the new refresh cookie when the refreshed token cannot be verified', async () => {
+    mocks.api.refreshTokenEmbedded.mockResolvedValue(okRefreshResponse(['fe_refresh_x=r1; Path=/']));
+    mocks.jwtVerify.mockRejectedValue(new Error('signature verification failed'));
+
+    const result = await refreshAccessTokenIfNeededOnEdge(buildRequest());
+
+    expect(result).toEqual({ session: undefined, headers: { 'set-cookie': 'fe_refresh_x=r1; Path=/' } });
   });
 
   it('returns only the upstream set-cookie headers when no session can be sealed', async () => {
