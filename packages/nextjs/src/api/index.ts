@@ -1,4 +1,4 @@
-import { importJWK, type JWK } from 'jose';
+import { base64url, importJWK, type JWK } from 'jose';
 import config from '../config';
 import { buildRequestHeaders, Get, parseHttpResponse, Post } from './utils';
 import {
@@ -13,10 +13,35 @@ import {
 
 import { UserEntitlementsResponseV2 } from '@frontegg/types';
 import { CommonUrls } from '../utils/common/urls';
+import fronteggLogger from '../utils/fronteggLogger';
 import { buildHostedLoginRedirectUri } from '../utils/routing';
 
+const logger = fronteggLogger.child({ tag: 'FronteggApi' });
+
 const LOAD_PUBLIC_KEY_TIMEOUT_MS = 10 * 1000;
+const MIN_MODULUS_BYTES = 256;
 const PUBLIC_KEY_CACHE_LIFETIME_SECONDS = 5 * 60;
+
+const isUsableKey = async (jwk: JWK): Promise<boolean> => {
+  try {
+    await importJWK(jwk, jwk.alg);
+    if (base64url.decode(jwk.n ?? '').length < MIN_MODULUS_BYTES) {
+      throw new Error('The key is shorter than 2048 bits');
+    }
+    return true;
+  } catch (e) {
+    logger.warn('Skipping a malformed public key', e);
+    return false;
+  }
+};
+
+/** Malformed keys are skipped, so that they do not block the valid ones. */
+const selectUsableKeys = async (jwks: JWK[]): Promise<JWK[]> => {
+  const signingKeys = jwks.filter(({ kty, use }) => kty === 'RSA' && use !== 'enc');
+  const usable = await Promise.all(signingKeys.map(isUsableKey));
+
+  return signingKeys.filter((_key, index) => usable[index]);
+};
 
 const fetchPublicKeys = async (cacheOptions: RequestInit) => {
   const response = await fetch(`${config.baseUrl}${CommonUrls.WellKnown.jwks}`, {
@@ -27,12 +52,10 @@ const fetchPublicKeys = async (cacheOptions: RequestInit) => {
     throw new Error(`Failed to load public keys, status ${response.status}`);
   }
   const data = await response.json();
-  const publicKeys: JWK[] = data.keys.filter(({ kty, use }: JWK) => kty === 'RSA' && use !== 'enc');
+  const publicKeys = await selectUsableKeys(data.keys);
   if (publicKeys.length === 0) {
-    throw new Error('Public keys are missing from the response');
+    throw new Error('The response has no usable public keys');
   }
-  // Throws when a key is unusable
-  await Promise.all(publicKeys.map((publicKey) => importJWK(publicKey, publicKey.alg)));
   return { publicKeys, servedAt: Date.parse(response.headers.get('date') ?? '') };
 };
 

@@ -60,6 +60,16 @@ describe('loadPublicKeys', () => {
     expect(await api.loadPublicKeys()).toEqual([createJwk('signing')]);
   });
 
+  it('skips malformed keys and returns the valid ones', async () => {
+    const malformedKeys = [
+      { kty: 'RSA', alg: 'RS256' },
+      { ...createJwk('invalid'), n: '%' },
+    ];
+    fetchMock.mockResolvedValue(jsonResponse({ keys: [...malformedKeys, createJwk('valid')] }));
+
+    expect(await api.loadPublicKeys()).toEqual([createJwk('valid')]);
+  });
+
   it('bypasses the cache when useCache is false', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ keys: [createJwk('first')] }));
 
