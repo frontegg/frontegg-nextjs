@@ -14,13 +14,19 @@ import { UserEntitlementsResponseV2 } from '@frontegg/types';
 import { CommonUrls } from '../utils/common/urls';
 import { buildHostedLoginRedirectUri } from '../utils/routing';
 
+const LOAD_PUBLIC_KEY_TIMEOUT_MS = 10 * 1000;
+
 /**
  * Send HTTP GET to frontegg domain public route to download the JWT public key
  */
-const loadPublicKey = async () => {
+const loadPublicKey = async (cache: RequestCache = 'force-cache') => {
   const response = await fetch(`${config.baseUrl}${CommonUrls.WellKnown.jwks}`, {
-    cache: 'force-cache',
+    cache,
+    signal: AbortSignal.timeout(LOAD_PUBLIC_KEY_TIMEOUT_MS),
   });
+  if (!response.ok) {
+    throw new Error(`Failed to load public key, status ${response.status}`);
+  }
   const data = await response.json();
   return data.keys[0];
 };

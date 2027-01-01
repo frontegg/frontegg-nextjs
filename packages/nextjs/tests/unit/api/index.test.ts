@@ -37,7 +37,10 @@ describe('loadPublicKey', () => {
 
     const key = await api.loadPublicKey();
 
-    expect(fetchMock).toHaveBeenCalledWith(`${BASE}/.well-known/jwks.json`, { cache: 'force-cache' });
+    expect(fetchMock).toHaveBeenCalledWith(`${BASE}/.well-known/jwks.json`, {
+      cache: 'force-cache',
+      signal: expect.any(AbortSignal),
+    });
     expect(key).toEqual({ kid: 'first' });
   });
 
@@ -45,6 +48,12 @@ describe('loadPublicKey', () => {
     fetchMock.mockRejectedValue(new Error('network down'));
 
     await expect(api.loadPublicKey()).rejects.toThrow('network down');
+  });
+
+  it('rejects when the jwks request returns an error status', async () => {
+    fetchMock.mockResolvedValue(new Response('{}', { status: 429 }));
+
+    await expect(api.loadPublicKey()).rejects.toThrow('status 429');
   });
 });
 

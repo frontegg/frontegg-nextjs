@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import { generateKeyPair, exportJWK, SignJWT, type JWK, type KeyLike } from 'jose';
 
 const ALG = 'RS256';
@@ -48,9 +48,20 @@ beforeAll(async () => {
   otherPublicJwk = other.jwk;
 });
 
+function advanceTime(milliseconds: number) {
+  vi.setSystemTime(Date.now() + milliseconds);
+}
+
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.spyOn(Math, 'random').mockReturnValue(1);
   mockConfig.jwtPublicKeyJson = undefined;
   mockApi.loadPublicKey.mockReset();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 describe('JwtManager.verify with FRONTEGG_JWT_PUBLIC_KEY', () => {
@@ -127,7 +138,7 @@ describe('JwtManager.verify with JWKS fallback', () => {
     expect(mockApi.loadPublicKey).toHaveBeenCalledTimes(1);
   });
 
-  it('propagates jwks loading failures and retries on the next call', async () => {
+  it('propagates jwks loading failures and retries after a delay', async () => {
     mockConfig.jwtPublicKeyJson = '{not json';
     mockApi.loadPublicKey.mockRejectedValueOnce(new Error('jwks unavailable')).mockResolvedValueOnce(publicJwk);
     const JwtManager = await loadJwtManager();
@@ -135,6 +146,10 @@ describe('JwtManager.verify with JWKS fallback', () => {
 
     // + Assert
     await expect(JwtManager.verify(token)).rejects.toThrow('jwks unavailable');
+    await expect(JwtManager.verify(token)).rejects.toThrow('Public key is unavailable');
+    expect(mockApi.loadPublicKey).toHaveBeenCalledTimes(1);
+
+    advanceTime(1_000);
     await expect(JwtManager.verify(token)).resolves.toMatchObject({ payload: { sub: 'user-1' } });
     expect(mockApi.loadPublicKey).toHaveBeenCalledTimes(2);
   });
@@ -154,6 +169,7 @@ describe('JwtManager.verify with JWKS fallback', () => {
       expect(payload.sub).toBe('user-1');
       expect(fetchMock).toHaveBeenCalledWith('https://auth.example.com/.well-known/jwks.json', {
         cache: 'force-cache',
+        signal: expect.any(AbortSignal),
       });
     } finally {
       vi.unstubAllGlobals();
@@ -180,5 +196,119 @@ describe('JwtManager.verify with JWKS fallback', () => {
     } finally {
       Object.defineProperty(mockConfig, 'jwtPublicKeyJson', { configurable: true, writable: true, value: undefined });
     }
+  });
+});
+
+describe('JwtManager.verify public key refresh', () => {
+  async function loadManagerWithCachedKey() {
+    mockConfig.jwtPublicKeyJson = '{not json';
+    mockApi.loadPublicKey.mockResolvedValue(publicJwk);
+    const JwtManager = await loadJwtManager();
+    await JwtManager.verify(await signToken(signingKey));
+    return JwtManager;
+  }
+
+  type JwtManager = Awaited<ReturnType<typeof loadJwtManager>>;
+
+  const verifyConcurrently = (JwtManager: JwtManager, token: string, count: number) =>
+    Promise.allSettled(Array.from({ length: count }, () => JwtManager.verify(token)));
+
+  it('accepts a token signed with a new key and bypasses the fetch cache', async () => {
+    const JwtManager = await loadManagerWithCachedKey();
+    mockApi.loadPublicKey.mockResolvedValue(otherPublicJwk);
+
+    const { payload } = await JwtManager.verify(await signToken(otherSigningKey));
+
+    expect(payload.sub).toBe('user-1');
+    expect(mockApi.loadPublicKey.mock.calls).toEqual([['force-cache'], ['no-store']]);
+  });
+
+  it('fetches once per cooldown for concurrent tokens with bad signatures', async () => {
+    const JwtManager = await loadManagerWithCachedKey();
+    const badToken = await signToken(otherSigningKey);
+
+    const results = await verifyConcurrently(JwtManager, badToken, 100);
+    await verifyConcurrently(JwtManager, badToken, 100);
+
+    expect(results.every(({ status }) => status === 'rejected')).toBe(true);
+    expect(mockApi.loadPublicKey).toHaveBeenCalledTimes(2);
+
+    advanceTime(30_000);
+    await verifyConcurrently(JwtManager, badToken, 100);
+    expect(mockApi.loadPublicKey).toHaveBeenCalledTimes(3);
+  });
+
+  it('shares the first fetch between concurrent requests', async () => {
+    mockConfig.jwtPublicKeyJson = '{not json';
+    mockApi.loadPublicKey.mockResolvedValue(publicJwk);
+    const JwtManager = await loadJwtManager();
+
+    const results = await verifyConcurrently(JwtManager, await signToken(signingKey), 20);
+
+    expect(results.every(({ status }) => status === 'fulfilled')).toBe(true);
+    expect(mockApi.loadPublicKey).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not wait for a fetch started by another request on edge runtimes', async () => {
+    vi.stubGlobal('EdgeRuntime', 'edge-runtime');
+    mockConfig.jwtPublicKeyJson = '{not json';
+    mockApi.loadPublicKey.mockReturnValueOnce(new Promise(() => {})).mockResolvedValue(publicJwk);
+    const JwtManager = await loadJwtManager();
+    const token = await signToken(signingKey);
+
+    try {
+      void JwtManager.verify(token);
+      await expect(JwtManager.verify(token)).resolves.toMatchObject({ payload: { sub: 'user-1' } });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([
+    { name: 'expired', createToken: () => signToken(signingKey, {}, Math.floor(Date.now() / 1000) - 60) },
+    { name: 'malformed', createToken: async () => 'not-a-token' },
+  ])('does not refresh the key when the token is $name', async ({ createToken }) => {
+    const JwtManager = await loadManagerWithCachedKey();
+
+    await expect(JwtManager.verify(await createToken())).rejects.toThrow();
+    expect(mockApi.loadPublicKey).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the last good key and backs off when the refresh fails', async () => {
+    const JwtManager = await loadManagerWithCachedKey();
+    mockApi.loadPublicKey.mockRejectedValue(new Error('status 500'));
+    const newToken = await signToken(otherSigningKey);
+
+    await expect(JwtManager.verify(newToken)).rejects.toThrow('signature verification failed');
+    await expect(JwtManager.verify(newToken)).rejects.toThrow('signature verification failed');
+    await expect(JwtManager.verify(await signToken(signingKey))).resolves.toBeDefined();
+    expect(mockApi.loadPublicKey).toHaveBeenCalledTimes(2);
+
+    mockApi.loadPublicKey.mockResolvedValue(otherPublicJwk);
+    advanceTime(1_000);
+    await expect(JwtManager.verify(newToken)).resolves.toBeDefined();
+  });
+
+  it('doubles the delay up to 30 seconds when the first fetch keeps failing', async () => {
+    mockConfig.jwtPublicKeyJson = '{not json';
+    mockApi.loadPublicKey.mockRejectedValue(new Error('status 500'));
+    const JwtManager = await loadJwtManager();
+    const token = await signToken(signingKey);
+    await expect(JwtManager.verify(token)).rejects.toThrow('status 500');
+
+    for (const delay of [1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000]) {
+      advanceTime(delay - 1);
+      await expect(JwtManager.verify(token)).rejects.toThrow('Public key is unavailable');
+      advanceTime(1);
+      await expect(JwtManager.verify(token)).rejects.toThrow('status 500');
+    }
+  });
+
+  it('never refreshes a key provided by FRONTEGG_JWT_PUBLIC_KEY', async () => {
+    mockConfig.jwtPublicKeyJson = JSON.stringify(publicJwk);
+    const JwtManager = await loadJwtManager();
+
+    await expect(JwtManager.verify(await signToken(otherSigningKey))).rejects.toThrow('signature verification failed');
+    expect(mockApi.loadPublicKey).not.toHaveBeenCalled();
   });
 });
