@@ -46,7 +46,7 @@ const ProxyRequestCallback: ProxyReqCallback<ClientRequest, NextApiRequest> = (p
         logger.debug(`cookieName ${requestCookieName} replaced with appId ${cookieName}`);
       }
 
-      logger.debug(`PROXY_ADDING_COOKIE ${cookieName}, ${allCookies[requestCookieName]}`);
+      logger.debug(`PROXY_ADDING_COOKIE ${cookieName}`);
       modifiedCookies += `${cookieName}=${allCookies[requestCookieName]}; `;
     });
     proxyReq.setHeader('cookie', modifiedCookies);

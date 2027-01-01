@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { FRONTEGG_CONFIG_BASE } from './fixtures';
 
+const logger = vi.hoisted(() => ({ info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() }));
+vi.mock('../../../../src/utils/fronteggLogger', () => ({ default: { child: () => logger } }));
+
 vi.mock('../../../../src/config', () => ({
   default: { ...FRONTEGG_CONFIG_BASE },
 }));
@@ -103,6 +106,17 @@ describe('refreshAccessTokenEmbedded', () => {
 });
 
 describe('refreshAccessTokenHostedLogin', () => {
+  it('does not log the refresh token', async () => {
+    vi.spyOn(CookieManager, 'getSessionCookieFromRequest').mockReturnValue('sealed');
+    const tokens = { refreshToken: 'fake-secret' } as Awaited<ReturnType<typeof getTokensFromCookie>>;
+    mockedGetTokens.mockResolvedValueOnce(tokens);
+
+    await refreshAccessTokenHostedLogin({ headers: {} } as Parameters<typeof refreshAccessTokenHostedLogin>[0]);
+
+    expect(logger.info).toHaveBeenCalledWith('going to refresh token (hosted-login mode)');
+    expect(JSON.stringify(logger.info.mock.calls)).not.toContain('fake-secret');
+  });
+
   it('returns null when no refresh token in seal', async () => {
     mockedGetTokens.mockResolvedValueOnce(undefined);
     const req = { headers: {} } as any;

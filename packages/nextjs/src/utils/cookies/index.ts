@@ -377,7 +377,7 @@ class CookieManager {
     return setCookieValue.map((c) => {
       let cookie = c.split('; ');
 
-      logger.debug(`modifying cookie ${cookie[0]}, isSecured: ${isSecured}`);
+      logger.debug(`modifying cookie ${cookie[0].split('=')[0]}, isSecured: ${isSecured}`);
       if (!isSecured) {
         cookie = cookie.filter((property) => property !== 'Secure' && property !== 'SameSite=None');
       }
