@@ -15,20 +15,41 @@ import { CommonUrls } from '../utils/common/urls';
 import { buildHostedLoginRedirectUri } from '../utils/routing';
 
 const LOAD_PUBLIC_KEY_TIMEOUT_MS = 10 * 1000;
+const PUBLIC_KEY_CACHE_LIFETIME_SECONDS = 5 * 60;
 
-/**
- * Send HTTP GET to frontegg domain public route to download the JWT public key
- */
-const loadPublicKey = async (cache: RequestCache = 'force-cache') => {
+const fetchPublicKey = async (cacheOptions: RequestInit) => {
   const response = await fetch(`${config.baseUrl}${CommonUrls.WellKnown.jwks}`, {
-    cache,
+    ...cacheOptions,
     signal: AbortSignal.timeout(LOAD_PUBLIC_KEY_TIMEOUT_MS),
   });
   if (!response.ok) {
     throw new Error(`Failed to load public key, status ${response.status}`);
   }
   const data = await response.json();
-  return data.keys[0];
+  return { publicKey: data.keys[0], servedAt: Date.parse(response.headers.get('date') ?? '') };
+};
+
+/**
+ * Send HTTP GET to frontegg domain public route to download the JWT public key
+ */
+const loadPublicKey = async ({ useCache }: { useCache: boolean } = { useCache: true }): Promise<any> => {
+  if (!useCache) {
+    const { publicKey } = await fetchPublicKey({ cache: 'no-store' });
+    return publicKey;
+  }
+
+  const cached = await fetchPublicKey({ next: { revalidate: PUBLIC_KEY_CACHE_LIFETIME_SECONDS } });
+  // Next.js returns an expired cache entry once while it revalidates
+  const isExpired = Date.now() - cached.servedAt > PUBLIC_KEY_CACHE_LIFETIME_SECONDS * 1000;
+  if (!isExpired) {
+    return cached.publicKey;
+  }
+
+  try {
+    return await loadPublicKey({ useCache: false });
+  } catch (e) {
+    return cached.publicKey;
+  }
 };
 
 /**

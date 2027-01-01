@@ -168,7 +168,7 @@ describe('JwtManager.verify with JWKS fallback', () => {
 
       expect(payload.sub).toBe('user-1');
       expect(fetchMock).toHaveBeenCalledWith('https://auth.example.com/.well-known/jwks.json', {
-        cache: 'force-cache',
+        next: { revalidate: 300 },
         signal: expect.any(AbortSignal),
       });
     } finally {
@@ -220,7 +220,7 @@ describe('JwtManager.verify public key refresh', () => {
     const { payload } = await JwtManager.verify(await signToken(otherSigningKey));
 
     expect(payload.sub).toBe('user-1');
-    expect(mockApi.loadPublicKey.mock.calls).toEqual([['force-cache'], ['no-store']]);
+    expect(mockApi.loadPublicKey.mock.calls).toEqual([[{ useCache: true }], [{ useCache: false }]]);
   });
 
   it('fetches once per cooldown for concurrent tokens with bad signatures', async () => {

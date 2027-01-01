@@ -31,17 +31,53 @@ afterEach(() => {
 });
 
 describe('loadPublicKey', () => {
-  it('fetches the jwks with force-cache and returns the first key', async () => {
+  it('fetches the jwks with a 5 minute cache lifetime and returns the first key', async () => {
     const keys = [{ kid: 'first' }, { kid: 'second' }];
     fetchMock.mockResolvedValue(jsonResponse({ keys }));
 
     const key = await api.loadPublicKey();
 
     expect(fetchMock).toHaveBeenCalledWith(`${BASE}/.well-known/jwks.json`, {
-      cache: 'force-cache',
+      next: { revalidate: 300 },
       signal: expect.any(AbortSignal),
     });
     expect(key).toEqual({ kid: 'first' });
+  });
+
+  it('bypasses the cache when useCache is false', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ keys: [{ kid: 'first' }] }));
+
+    await api.loadPublicKey({ useCache: false });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(lastCall()[1]).toMatchObject({ cache: 'no-store' });
+  });
+
+  describe('when the cached response has a date', () => {
+    const jwksResponse = (kid: string, ageSeconds: number) => {
+      const date = new Date(Date.now() - ageSeconds * 1000).toUTCString();
+      return new Response(JSON.stringify({ keys: [{ kid }] }), { headers: { date } });
+    };
+
+    it('uses a cached key that is within the cache lifetime', async () => {
+      fetchMock.mockResolvedValue(jwksResponse('cached', 290));
+
+      expect(await api.loadPublicKey()).toEqual({ kid: 'cached' });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('loads a new key when the cached one has expired', async () => {
+      fetchMock.mockResolvedValueOnce(jwksResponse('expired', 310)).mockResolvedValueOnce(jwksResponse('new', 0));
+
+      expect(await api.loadPublicKey()).toEqual({ kid: 'new' });
+      expect(lastCall()[1]).toMatchObject({ cache: 'no-store' });
+    });
+
+    it('uses the expired key when a new one cannot be loaded', async () => {
+      fetchMock.mockResolvedValueOnce(jwksResponse('expired', 310)).mockRejectedValueOnce(new Error('network down'));
+
+      expect(await api.loadPublicKey()).toEqual({ kid: 'expired' });
+    });
   });
 
   it('rejects when the jwks request fails at the network level', async () => {

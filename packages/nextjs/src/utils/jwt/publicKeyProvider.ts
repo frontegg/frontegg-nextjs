@@ -34,7 +34,7 @@ class PublicKeyProvider {
       return this.publicKey;
     }
 
-    return await this.fetchOnce('force-cache');
+    return await this.fetchOnce({ useCache: true });
   }
 
   /** Returns the last good key when a new one cannot be fetched or is not due yet. */
@@ -45,7 +45,7 @@ class PublicKeyProvider {
     }
 
     try {
-      return await this.fetchOnce('no-store');
+      return await this.fetchOnce({ useCache: false });
     } catch (e) {
       logger.warn('Failed to refresh public key, keeping the last good key', e);
       return currentKey;
@@ -64,7 +64,7 @@ class PublicKeyProvider {
     return this.pendingFetch !== undefined || Date.now() >= this.nextFetchAt;
   }
 
-  private async fetchOnce(cache: RequestCache): Promise<PublicKey> {
+  private async fetchOnce({ useCache }: { useCache: boolean }): Promise<PublicKey> {
     if (!this.canFetch()) {
       throw new Error('Public key is unavailable, waiting before the next fetch');
     }
@@ -73,22 +73,21 @@ class PublicKeyProvider {
       return await this.pendingFetch;
     }
 
-    this.pendingFetch = this.fetchAndStore(cache).finally(() => {
+    this.pendingFetch = this.fetchAndStore(useCache).finally(() => {
       this.pendingFetch = undefined;
     });
     return await this.pendingFetch;
   }
 
-  private async fetchAndStore(cache: RequestCache): Promise<PublicKey> {
+  private async fetchAndStore(useCache: boolean): Promise<PublicKey> {
     logger.info('Going to load public key from frontegg jwks');
     try {
-      const jwk = await api.loadPublicKey(cache);
+      const jwk = await api.loadPublicKey({ useCache });
       const publicKey = await importJWK(jwk, jwk.alg);
-      const mayBeStale = cache === 'force-cache';
 
       this.publicKey = publicKey;
       this.consecutiveFailures = 0;
-      this.nextFetchAt = mayBeStale ? 0 : Date.now() + REFRESH_COOLDOWN_MS;
+      this.nextFetchAt = useCache ? 0 : Date.now() + REFRESH_COOLDOWN_MS;
       return publicKey;
     } catch (e) {
       this.nextFetchAt = Date.now() + this.getFailureDelay();
