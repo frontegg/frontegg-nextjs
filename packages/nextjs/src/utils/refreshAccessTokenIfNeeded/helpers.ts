@@ -1,5 +1,6 @@
 import fronteggLogger from '../fronteggLogger';
 import CookieManager from '../cookies';
+import JwtManager from '../jwt';
 import { NextApiRequest } from 'next/dist/shared/lib/utils';
 import api from '../../api';
 import { getTokensFromCookie } from '../sessionTokens';
@@ -33,6 +34,10 @@ export async function refreshAccessTokenEmbedded(request: IncomingMessage): Prom
 
   logger.info('check if has refresh token headers');
   if (hasRefreshTokenCookie(cookies)) {
+    if (!(await JwtManager.hasPublicKey())) {
+      logger.info('Cannot verify a refreshed token without the public key');
+      return null;
+    }
     logger.info('going to refresh token (embedded mode)');
     if (config.appId) {
       headers['frontegg-requested-application-id'] = config.appId;
@@ -53,6 +58,10 @@ export async function refreshAccessTokenHostedLogin(request: IncomingMessage): P
     const tokens = await getTokensFromCookie(sealFromCookies);
     if (!tokens?.refreshToken) {
       logger.info('refresh token not found');
+      return null;
+    }
+    if (!(await JwtManager.hasPublicKey())) {
+      logger.info('Cannot verify a refreshed token without the public key');
       return null;
     }
     if (config.appId) {

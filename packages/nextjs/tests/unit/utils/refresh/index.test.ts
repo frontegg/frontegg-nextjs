@@ -280,6 +280,16 @@ describe('refreshAccessTokenIfNeeded — refresh response handling', () => {
     expect(mockedHelpers.saveForwardedSession).not.toHaveBeenCalled();
   });
 
+  it('sets the new refresh cookie when the refreshed token cannot be verified', async () => {
+    mockedHelpers.refreshAccessTokenEmbedded.mockResolvedValueOnce(mockRefreshResponse({ accessToken: 'new-access' }));
+    mockedCookieManager.modifySetCookie.mockReturnValue(['fe_refresh_x=r1; Path=/']);
+    mockedCreateSessionFromAccessToken.mockRejectedValueOnce(new Error('signature verification failed'));
+    const context = mockNextPageContext();
+
+    expect(await refreshAccessTokenIfNeeded(context)).toBeNull();
+    expect(context.res?.setHeader).toHaveBeenCalledWith('set-cookie', ['fe_refresh_x=r1; Path=/']);
+  });
+
   it('returns full session and sets set-cookie on success path', async () => {
     const { decoded } = mockJwt();
     mockedHelpers.refreshAccessTokenEmbedded.mockResolvedValueOnce(mockRefreshResponse());

@@ -129,6 +129,9 @@ export default async function refreshAccessTokenIfNeeded(ctx: NextPageContext): 
       [];
 
     const newSetCookie = CookieManager.modifySetCookie(cookieHeader, isSecured) ?? [];
+    if (newSetCookie.length > 0) {
+      nextJsResponse.setHeader('set-cookie', newSetCookie);
+    }
     const [session, decodedJwt, refreshToken] = await createSessionFromAccessToken(data);
 
     if (!session) {

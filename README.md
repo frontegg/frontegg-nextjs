@@ -142,6 +142,7 @@ FRONTEGG_COOKIE_DOMAIN='FRONTEGG_COOKIE_DOMAIN'
 # By default, this key will be fetched from the Frontegg server, but you can provide it manually.
 # Copy and paste the first key from the response (not the whole array):
 # {keys: [{__KEY__}]}
+# A key provided here is never refreshed, so update it whenever your signing key changes.
 FRONTEGG_JWT_PUBLIC_KEY='{"kty":"RSA","kid":"...'
 
 # When `true`, the initial props will not refresh the access token if it's still valid.

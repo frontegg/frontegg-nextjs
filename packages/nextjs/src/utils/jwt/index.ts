@@ -1,52 +1,71 @@
-import type { KeyLike } from 'jose';
-import { importJWK, jwtVerify } from 'jose';
-import api from '../../api';
+import { decodeProtectedHeader, errors, jwtVerify } from 'jose';
 import type { JWTVerifyResult } from 'jose/dist/types/types';
-import fronteggLogger from '../fronteggLogger';
-import config from '../../config';
+import publicKeyProvider, { type PublicKey } from './publicKeyProvider';
+
+const getKeyId = (jwt: string | Uint8Array): string | undefined => {
+  try {
+    const token = typeof jwt === 'string' ? jwt : new TextDecoder().decode(jwt);
+    return decodeProtectedHeader(token).kid;
+  } catch (e) {
+    return undefined;
+  }
+};
+
+/** Returns every key when none has the key id of the token. */
+const selectPublicKeys = (publicKeys: PublicKey[], jwt: string | Uint8Array): PublicKey[] => {
+  const tokenKeyId = getKeyId(jwt);
+  const matchingKeys = publicKeys.filter(({ id }) => tokenKeyId && id === tokenKeyId);
+
+  return matchingKeys.length > 0 ? matchingKeys : publicKeys;
+};
 
 class JwtUtils {
-  private publicKey: (KeyLike | Uint8Array) | undefined;
-
-  /**
-   * Get the JWT public key from Frontegg service
-   * to verify user's access token when calling getSession
-   * in getServerSideProps and ServerComponents
-   * @private
-   */
-  private async loadPublicKey(): Promise<KeyLike | Uint8Array> {
-    const logger = fronteggLogger.child({ tag: 'JwtManager.loadPublicKey' });
-
-    let publicKey;
+  /** Check this before using a refresh token, which cannot be used again if the new access token is not verified. */
+  async hasPublicKey(): Promise<boolean> {
     try {
-      publicKey = JSON.parse(config.jwtPublicKeyJson ?? '{}');
-      logger.info('Public key loaded from env variable');
+      await publicKeyProvider.get();
+      return true;
     } catch (e) {
-      logger.info('Going to load public key from frontegg jwks');
-      publicKey = await api.loadPublicKey();
+      return false;
     }
-    logger.info('Importing Public key into jose');
-    this.publicKey = await importJWK(publicKey, publicKey.alg);
-    return this.publicKey;
   }
 
   /**
-   * Load public key from Frontegg services if not cached
-   * @private
-   */
-  private async getPublicKey(): Promise<KeyLike | Uint8Array> {
-    if (this.publicKey === undefined) {
-      return await this.loadPublicKey();
-    }
-    return this.publicKey;
-  }
-
-  /**
-   * verify JWT token with current loaded public key from Frontegg services
+   * verify JWT token with current loaded public keys from Frontegg services,
+   * the keys are refreshed once when the signature does not match any of them
    */
   async verify(jwt: string | Uint8Array): Promise<JWTVerifyResult> {
-    const publicKey = await this.getPublicKey();
-    return await jwtVerify(jwt, publicKey);
+    const publicKeys = await publicKeyProvider.get();
+    try {
+      return await this.verifyWithAnyKey(jwt, publicKeys);
+    } catch (e) {
+      if (!(e instanceof errors.JWSSignatureVerificationFailed)) {
+        throw e;
+      }
+
+      const refreshedKeys = await publicKeyProvider.refresh(publicKeys);
+      if (refreshedKeys === publicKeys) {
+        throw e;
+      }
+
+      return await this.verifyWithAnyKey(jwt, refreshedKeys);
+    }
+  }
+
+  private async verifyWithAnyKey(jwt: string | Uint8Array, publicKeys: PublicKey[]): Promise<JWTVerifyResult> {
+    let signatureError: unknown;
+    for (const { key } of selectPublicKeys(publicKeys, jwt)) {
+      try {
+        return await jwtVerify(jwt, key);
+      } catch (e) {
+        if (!(e instanceof errors.JWSSignatureVerificationFailed)) {
+          throw e;
+        }
+        signatureError = e;
+      }
+    }
+
+    throw signatureError;
   }
 }
 
