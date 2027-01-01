@@ -310,6 +310,31 @@ describe('JwtManager.verify public key refresh', () => {
     }
   });
 
+  it.each([
+    { name: 'started before', failsFirst: true },
+    { name: 'started after', failsFirst: false },
+  ])('has a public key when a failed first load $name a successful one on edge', async ({ failsFirst }) => {
+    vi.stubGlobal('EdgeRuntime', 'edge-runtime');
+    mockConfig.jwtPublicKeyJson = '{not json';
+    let failLoad: (error: Error) => void = () => undefined;
+    const failingLoad = new Promise((_resolve, reject) => (failLoad = reject));
+    const loads = [failingLoad, Promise.resolve(publicJwk)];
+    const [firstLoad, secondLoad] = failsFirst ? loads : loads.reverse();
+    mockApi.loadPublicKey.mockReturnValueOnce(firstLoad).mockReturnValueOnce(secondLoad);
+    const JwtManager = await loadJwtManager();
+
+    try {
+      const requests = [JwtManager.hasPublicKey(), JwtManager.hasPublicKey()];
+      await Promise.race(requests);
+      failLoad(new Error('timeout'));
+
+      expect(await Promise.all(requests)).toEqual([true, true]);
+      expect(mockApi.loadPublicKey).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('logs a failed load once while waiting for the next fetch', async () => {
     mockConfig.jwtPublicKeyJson = '{not json';
     mockApi.loadPublicKey.mockRejectedValue(new Error('status 500'));

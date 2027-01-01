@@ -46,11 +46,7 @@ class PublicKeyProvider {
       return currentKey;
     }
 
-    try {
-      return await this.fetchOnce({ useCache: false });
-    } catch (e) {
-      return this.publicKey ?? currentKey;
-    }
+    return await this.fetchOnce({ useCache: false });
   }
 
   private readConfiguredKey(): JWK | undefined {
@@ -103,6 +99,9 @@ class PublicKeyProvider {
       if (!this.isOutdatedFetch(fetchNumber)) {
         this.nextFetchAt = Date.now() + this.getFailureDelay();
         this.consecutiveFailures++;
+      }
+      if (this.publicKey !== undefined) {
+        return this.publicKey;
       }
       throw e;
     }
